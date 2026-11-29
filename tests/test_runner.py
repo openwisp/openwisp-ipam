@@ -2,6 +2,7 @@
 
 import os
 import runpy
+import subprocess
 import sys
 from unittest import TestCase
 from unittest.mock import patch
@@ -37,3 +38,61 @@ class TestFocusedRunner(TestCase):
             self.assertNotIn("SAMPLE_APP", calls[2].kwargs["env"])
             self.assertEqual(calls[2].kwargs["env"]["SELENIUM_HEADLESS"], "1")
             self.assertEqual(calls[3].kwargs["env"]["SAMPLE_APP"], "1")
+            self.assertEqual(
+                [call.args[0] for call in calls],
+                [
+                    ["coverage", "erase"],
+                    [
+                        "coverage",
+                        "run",
+                        "./runtests",
+                        "--suite",
+                        "--parallel",
+                        "--exclude-tag=selenium_tests",
+                    ],
+                    [
+                        "coverage",
+                        "run",
+                        "./runtests",
+                        "--suite",
+                        "--tag=selenium_tests",
+                        "--no-input",
+                    ],
+                    [
+                        "coverage",
+                        "run",
+                        "./runtests",
+                        "--suite",
+                        "--parallel",
+                        "--exclude-tag=selenium_tests",
+                    ],
+                    ["coverage", "combine"],
+                    ["coverage", "xml"],
+                ],
+            )
+            for call in calls:
+                self.assertTrue(call.kwargs["check"])
+
+    def test_full_suite_failure_stops_and_returns_status(self):
+        with patch.object(sys, "argv", ["runtests"]):
+            with patch("subprocess.run") as run:
+                run.side_effect = [None, subprocess.CalledProcessError(4, "coverage")]
+                with self.assertRaises(SystemExit) as error:
+                    runpy.run_path("runtests", run_name="__main__")
+        self.assertEqual(error.exception.code, 4)
+        self.assertEqual(run.call_count, 2)
+
+    def test_regular_entrypoint_clears_inherited_sample_mode(self):
+        label = "openwisp_ipam.tests.test_models.TestModels"
+        with (
+            patch.dict(os.environ, {"SAMPLE_APP": "1"}),
+            patch.object(sys, "argv", ["runtests", label]),
+            patch("django.setup"),
+            patch("openwisp_utils.test.runner.validate_test_labels"),
+            patch("django.core.management.execute_from_command_line") as django,
+        ):
+            with self.assertRaises(SystemExit) as error:
+                runpy.run_path("runtests", run_name="__main__")
+            self.assertEqual(error.exception.code, 0)
+            self.assertNotIn("SAMPLE_APP", os.environ)
+            self.assertEqual(django.call_args.args[0], ["runtests", "test", label])
