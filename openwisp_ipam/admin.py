@@ -6,7 +6,9 @@ import swapper
 from django import forms
 from django.contrib import admin, messages
 from django.contrib.admin import ModelAdmin
-from django.http import HttpResponse
+from django.contrib.admin.utils import unquote
+from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
+from django.http import Http404, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import path, re_path, reverse
 from django.utils.translation import gettext_lazy as _
@@ -24,9 +26,22 @@ Subnet = swapper.load_model("openwisp_ipam", "Subnet")
 IpAddress = swapper.load_model("openwisp_ipam", "IpAddress")
 
 
+class IpamVersionAdmin(VersionAdmin):
+    def revision_view(self, request, object_id, version_id, extra_context=None):
+        if request.method == "POST":
+            # VersionAdmin restores historical values before checking the form.
+            # Check change permission against the current object first.
+            obj = self.get_object(request, unquote(object_id))
+            if obj is None:
+                raise Http404
+            if not self.has_change_permission(request, obj):
+                raise DjangoPermissionDenied
+        return super().revision_view(request, object_id, version_id, extra_context)
+
+
 @admin.register(Subnet)
 class SubnetAdmin(
-    VersionAdmin,
+    IpamVersionAdmin,
     MultitenantAdminMixin,
     TimeReadonlyAdminMixin,
     ModelAdmin,
@@ -199,7 +214,7 @@ class IpAddressAdminForm(forms.ModelForm):
 
 @admin.register(IpAddress)
 class IpAddressAdmin(
-    VersionAdmin, MultitenantAdminMixin, TimeReadonlyAdminMixin, ModelAdmin
+    IpamVersionAdmin, MultitenantAdminMixin, TimeReadonlyAdminMixin, ModelAdmin
 ):
     form = IpAddressAdminForm
     change_form_template = "admin/openwisp-ipam/ip_address/change_form.html"

@@ -14,7 +14,6 @@ from openwisp_users.api.mixins import (
 from openwisp_users.api.permissions import DisabledOrgReadOnly
 from openwisp_utils.api.pagination import OpenWispPagination
 from rest_framework import pagination, serializers, status
-from rest_framework.exceptions import PermissionDenied
 from rest_framework.generics import (
     CreateAPIView,
     ListAPIView,
@@ -345,10 +344,6 @@ class SubnetHostsView(ProtectedAPIMixin, IpAddressOrgMixin, ListAPIView):
 
     def get_queryset(self):
         subnet = self.get_subnet()
-        if subnet.organization_id is None and not self.request.user.is_superuser:
-            raise PermissionDenied(
-                _("Only superusers can view hosts in shared subnets.")
-            )
         qs = HostsSet(subnet, organization_filter=self.get_organization_filter())
         return qs
 

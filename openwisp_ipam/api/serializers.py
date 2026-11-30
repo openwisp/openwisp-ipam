@@ -22,6 +22,9 @@ class IpAddressSerializer(FilterSerializerByOrgManaged, ValidatedModelSerializer
 
 
 class SubnetSerializer(FilterSerializerByOrgManaged, ValidatedModelSerializer):
+    # A shared master subnet can contain organization-owned child subnets.
+    include_shared = True
+
     class Meta:
         model = Subnet
         fields = "__all__"

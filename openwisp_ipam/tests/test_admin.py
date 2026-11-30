@@ -9,6 +9,7 @@ from django.test import RequestFactory, TestCase
 from django.urls import reverse
 from django.utils.safestring import mark_safe
 from openwisp_users.tests.utils import TestDisabledOrgAdminMixin
+from reversion.admin import VersionAdmin
 from swapper import load_model
 
 from . import CreateModelsMixin, PostDataMixin
@@ -643,3 +644,25 @@ class TestAdmin(TestDisabledOrgAdminMixin, CreateModelsMixin, PostDataMixin, Tes
         )
         self.assertEqual(response.status_code, 200)
         self.assertEqual(IpAddress.objects.filter(pk=ip_address.pk).exists(), False)
+
+    def test_disabled_org_revision_posts_are_blocked_before_restore(self):
+        subnet = self._create_disabled_org_subnet(subnet="10.79.0.0/24")
+        ip_address = self._create_ipaddress(ip_address="10.79.0.5", subnet=subnet)
+
+        with self.subTest("subnet revision"):
+            url = reverse(
+                f"admin:{self.app_label}_subnet_revision", args=[subnet.pk, 1]
+            )
+            with patch.object(VersionAdmin, "revision_view", autospec=True) as restore:
+                response = self.client.post(url)
+            self.assertEqual(response.status_code, 403)
+            restore.assert_not_called()
+
+        with self.subTest("IP address revision"):
+            url = reverse(
+                f"admin:{self.app_label}_ipaddress_revision", args=[ip_address.pk, 1]
+            )
+            with patch.object(VersionAdmin, "revision_view", autospec=True) as restore:
+                response = self.client.post(url)
+            self.assertEqual(response.status_code, 403)
+            restore.assert_not_called()
