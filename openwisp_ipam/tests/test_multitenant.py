@@ -111,6 +111,37 @@ class TestMultitenantAdmin(TestMultitenantAdminMixin, CreateModelsMixin, TestCas
         )
         self.assertEqual(response.status_code, 404)
 
+    def test_shared_subnet_tree_respects_organization_scope(self):
+        managed_org = self._create_org(name="Managed")
+        other_org = self._create_org(name="Other")
+        master = self._create_subnet(
+            name="Shared parent", subnet="10.0.0.0/24", organization=None
+        )
+        visible = self._create_subnet(
+            name="Managed child",
+            subnet="10.0.0.0/26",
+            organization=managed_org,
+            master_subnet=master,
+        )
+        hidden = self._create_subnet(
+            name="Other child",
+            subnet="10.0.0.64/26",
+            organization=other_org,
+            master_subnet=master,
+        )
+        url = reverse(f"admin:{self.app_label}_subnet_change", args=[visible.pk])
+        self.client.force_login(self._create_administrator(organizations=[managed_org]))
+        response = self.client.get(url)
+        self.assertContains(response, "10.0.0.0/24 (Shared parent)")
+        self.assertContains(response, "10.0.0.0/26 (Managed child)")
+        self.assertNotContains(response, str(hidden.pk))
+
+        self.client.force_login(
+            self._create_admin(username="superuser", email="superuser@example.com")
+        )
+        response = self.client.get(url)
+        self.assertContains(response, "10.0.0.64/26 (Other child)")
+
 
 class TestMultitenantApi(
     TestMultitenantAdminMixin, CreateModelsMixin, PostDataMixin, TestCase

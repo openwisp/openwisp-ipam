@@ -8,6 +8,7 @@ from django.contrib import admin, messages
 from django.contrib.admin import ModelAdmin
 from django.contrib.admin.utils import unquote
 from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
+from django.db.models import Q
 from django.http import Http404, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import path, re_path, reverse
@@ -83,8 +84,14 @@ class SubnetAdmin(
         instance_root = instance
         while instance_root.master_subnet:
             instance_root = instance_root.master_subnet
-        # Get instances for all subnets for root master_subnet
-        instance_subnets = Subnet.objects.filter(
+        hierarchy = Subnet.objects.all()
+        if not request.user.is_superuser:
+            # Shared parents may have children owned by different organizations.
+            hierarchy = hierarchy.filter(
+                Q(organization__in=request.user.organizations_managed)
+                | Q(organization__isnull=True)
+            )
+        instance_subnets = hierarchy.filter(
             subnet=instance_root.subnet, organization=instance_root.organization
         ).values("master_subnet", "pk", "name", "subnet")
         # Make subnet tree
@@ -93,7 +100,7 @@ class SubnetAdmin(
         while instance_subnets:
             instance_subnets = Subnet.objects.none()
             for slave_subnet in subnet_tree[collection_depth]:
-                instance_subnets = instance_subnets | Subnet.objects.filter(
+                instance_subnets = instance_subnets | hierarchy.filter(
                     master_subnet=slave_subnet["pk"]
                 ).values("master_subnet", "pk", "name", "subnet")
             subnet_tree.append(instance_subnets)
