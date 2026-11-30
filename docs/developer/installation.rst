@@ -78,13 +78,17 @@ Launch development server:
 
 You can access the admin interface at ``http://127.0.0.1:8000/admin/``.
 
-Run tests with (make sure you have the :ref:`selenium dependencies
-<selenium_dependencies>` installed locally first):
+Run the full test suite after installing the :ref:`selenium dependencies
+<selenium_dependencies>`:
 
 .. code-block:: shell
 
     cd ..  # Back to repository root
     ./runtests
+
+For focused tests, pass a dotted path, for example ``./runtests
+openwisp_ipam.tests.test_models``. Run sample app tests separately because
+they use different models.
 
 Alternative Sources
 -------------------
