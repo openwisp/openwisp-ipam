@@ -33,7 +33,7 @@ class TestFocusedRunner(TestCase):
             with patch("subprocess.run") as run:
                 runner["run_full_suite"]()
             calls = run.call_args_list
-            self.assertEqual(len(calls), 6)
+            self.assertEqual(len(calls), 7)
             self.assertNotIn("SAMPLE_APP", calls[1].kwargs["env"])
             self.assertNotIn("SAMPLE_APP", calls[2].kwargs["env"])
             self.assertEqual(calls[2].kwargs["env"]["SELENIUM_HEADLESS"], "1")
@@ -68,6 +68,16 @@ class TestFocusedRunner(TestCase):
                     ],
                     ["coverage", "combine"],
                     ["coverage", "xml"],
+                    [
+                        sys.executable,
+                        "-m",
+                        "unittest",
+                        "discover",
+                        "-s",
+                        "tests",
+                        "-p",
+                        "test_runner.py",
+                    ],
                 ],
             )
             for call in calls:
@@ -96,3 +106,15 @@ class TestFocusedRunner(TestCase):
             self.assertEqual(error.exception.code, 0)
             self.assertNotIn("SAMPLE_APP", os.environ)
             self.assertEqual(django.call_args.args[0], ["runtests", "test", label])
+
+    def test_focused_runner_test_uses_entry_point(self):
+        with patch.object(sys, "argv", ["runtests", "tests/test_runner.py"]):
+            with patch("subprocess.run") as run:
+                run.return_value.returncode = 0
+                with self.assertRaises(SystemExit) as error:
+                    runpy.run_path("runtests", run_name="__main__")
+        self.assertEqual(error.exception.code, 0)
+        self.assertEqual(
+            " ".join(run.call_args.args[0]),
+            f"{sys.executable} -m unittest discover -s tests -p test_runner.py",
+        )

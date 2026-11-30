@@ -17,6 +17,17 @@ from openwisp_utils.test.runner import (
 sys.path.insert(0, "tests")
 os.environ.setdefault("DJANGO_SETTINGS_MODULE", "openwisp2.settings")
 
+EXTRA_TESTS = [
+    sys.executable,
+    "-m",
+    "unittest",
+    "discover",
+    "-s",
+    "tests",
+    "-p",
+    "test_runner.py",
+]
+
 
 def run_full_suite():
     """Run the standard, browser, and sample-app coverage configurations."""
@@ -41,6 +52,7 @@ def run_full_suite():
     )
     subprocess.run(["coverage", "combine"], check=True)
     subprocess.run(["coverage", "xml"], check=True)
+    subprocess.run(EXTRA_TESTS, check=True)
 
 
 def run_focused_tests(arguments):
@@ -70,6 +82,8 @@ if __name__ == "__main__":
         except subprocess.CalledProcessError as error:
             sys.exit(error.returncode)
         sys.exit(0)
+    if sys.argv[1:] == ["tests/test_runner.py"]:
+        sys.exit(subprocess.run(EXTRA_TESTS).returncode)
     if sys.argv[1] != "--suite":
         run_focused_tests(sys.argv[1:])
         execute_from_command_line(sys.argv)
