@@ -7,7 +7,7 @@ IpAddress = load_model("openwisp_ipam", "IpAddress")
 Subnet = load_model("openwisp_ipam", "Subnet")
 
 
-class IpRequestSerializer(ValidatedModelSerializer):
+class IpRequestSerializer(FilterSerializerByOrgManaged, ValidatedModelSerializer):
     class Meta:
         model = IpAddress
         fields = ("subnet", "description")
@@ -22,6 +22,9 @@ class IpAddressSerializer(FilterSerializerByOrgManaged, ValidatedModelSerializer
 
 
 class SubnetSerializer(FilterSerializerByOrgManaged, ValidatedModelSerializer):
+    # A shared master subnet can contain organization-owned child subnets.
+    include_shared = True
+
     class Meta:
         model = Subnet
         fields = "__all__"
