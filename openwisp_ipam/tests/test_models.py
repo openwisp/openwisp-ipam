@@ -6,8 +6,8 @@ from unittest.mock import patch
 
 from django.core.exceptions import ValidationError
 from django.db import connection
-from django.db.models import QuerySet
 from django.test import TestCase
+from django.test.utils import CaptureQueriesContext
 from swapper import load_model
 
 from openwisp_ipam.base.models import CsvImportException
@@ -838,40 +838,35 @@ class TestModels(CreateModelsMixin, TestCase):
             self.assertEqual(child.get_next_available_ip(), None)
             self.assertEqual(child.request_ip(), None)
 
-    def test_child_allocation_does_not_read_unrelated_parent_ips(self):
-        original_iterator = QuerySet.iterator
-        addresses_read = []
+    def test_child_allocation_retains_only_addresses_in_subnet(self):
+        retained_addresses = []
 
-        def track_addresses(queryset, *args, **kwargs):
-            for value in original_iterator(queryset, *args, **kwargs):
-                if queryset.model is IpAddress:
-                    addresses_read.append(value)
-                yield value
+        def capture_set(values):
+            result = set(values)
+            retained_addresses.append(result)
+            return result
 
+        # Observe the set because the result alone cannot show retained memory.
         with self.subTest("IPv4 ancestor allocations outside the child"):
             parent = self._create_subnet(subnet="10.0.0.0/24")
-            child = self._create_subnet(subnet="10.0.0.1/32", master_subnet=parent)
-            self._create_ipaddress(subnet=parent, ip_address="10.0.0.2")
+            child = self._create_subnet(subnet="10.0.0.0/30", master_subnet=parent)
+            self._create_ipaddress(subnet=parent, ip_address="10.0.0.1")
             self._create_ipaddress(subnet=parent, ip_address="10.0.0.10")
-            with patch.object(QuerySet, "iterator", track_addresses):
-                self.assertEqual(child.get_next_available_ip(), "10.0.0.1")
-            self.assertEqual(
-                addresses_read, [], "Child allocation must not fetch unrelated IPs."
-            )
+            with patch("openwisp_ipam.base.models.set", capture_set, create=True):
+                self.assertEqual(child.get_next_available_ip(), "10.0.0.2")
+            self.assertEqual(retained_addresses, [{"10.0.0.1"}])
 
         with self.subTest("IPv6 ancestor allocations outside the child"):
-            addresses_read.clear()
+            retained_addresses.clear()
             parent = self._create_subnet(subnet="2001:db8::/120")
-            child = self._create_subnet(subnet="2001:db8::1/128", master_subnet=parent)
-            self._create_ipaddress(subnet=parent, ip_address="2001:db8::2")
+            child = self._create_subnet(subnet="2001:db8::/126", master_subnet=parent)
+            self._create_ipaddress(subnet=parent, ip_address="2001:db8::1")
             self._create_ipaddress(subnet=parent, ip_address="2001:db8::10")
-            with patch.object(QuerySet, "iterator", track_addresses):
-                self.assertEqual(child.get_next_available_ip(), "2001:db8::1")
-            self.assertEqual(
-                addresses_read, [], "Child allocation must not fetch unrelated IPs."
-            )
+            with patch("openwisp_ipam.base.models.set", capture_set, create=True):
+                self.assertEqual(child.get_next_available_ip(), "2001:db8::2")
+            self.assertEqual(retained_addresses, [{"2001:db8::1"}])
 
-    def test_request_ip_after_full_allocation_batch(self):
+    def test_request_ip_after_many_related_allocations(self):
         parent = self._create_subnet(subnet="10.0.0.0/22")
         child = self._create_subnet(subnet="10.0.0.0/23", master_subnet=parent)
         # Bulk insertion keeps the allocation regression independent of validation.
@@ -881,20 +876,11 @@ class TestModels(CreateModelsMixin, TestCase):
                 for address in islice(child.subnet.hosts(), 256)
             ]
         )
-        self.assertEqual(child.get_next_available_ip(), "10.0.1.1")
+        with CaptureQueriesContext(connection) as queries:
+            self.assertEqual(child.get_next_available_ip(), "10.0.1.1")
+        ip_table = connection.ops.quote_name(IpAddress._meta.db_table)
+        allocation_queries = [
+            query for query in queries if f"FROM {ip_table}" in query["sql"]
+        ]
+        self.assertEqual(len(allocation_queries), 1)
         self.assertEqual(child.request_ip().ip_address, "10.0.1.1")
-
-    def test_ip_allocation_composite_index(self):
-        with connection.cursor() as cursor:
-            constraints = connection.introspection.get_constraints(
-                cursor, IpAddress._meta.db_table
-            )
-        self.assertIn(
-            ["subnet_id", "ip_address"],
-            [
-                constraint["columns"]
-                for constraint in constraints.values()
-                if constraint["index"]
-            ],
-            "Candidate batches need a composite index to avoid rescanning subnet IPs.",
-        )
