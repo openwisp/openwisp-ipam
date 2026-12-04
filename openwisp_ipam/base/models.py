@@ -2,6 +2,7 @@ import csv
 from bisect import bisect_right
 from io import StringIO
 from ipaddress import ip_address, ip_network
+from itertools import islice
 
 import openpyxl
 from django.core.exceptions import ValidationError
@@ -297,20 +298,29 @@ class AbstractSubnet(ShareableOrgMixin, TimeStampedEditableModel):
         IP address records in this subnet, its ancestors and descendants are
         skipped, matching duplicate validation when the address is saved.
         """
-        ipaddress_set = set(
-            load_model("openwisp_ipam", "IpAddress")
-            .objects.filter(subnet_id__in=self.get_related_subnet_pks())
-            .values_list("ip_address", flat=True)
-            .iterator()
+        related_ips = load_model("openwisp_ipam", "IpAddress").objects.filter(
+            subnet_id__in=self.get_related_subnet_pks()
         )
         containing_networks = self._get_containing_networks()
-        subnet_hosts = self.subnet.hosts()
-        for host in subnet_hosts:
-            if (
-                self._is_ip_usable(host, containing_networks)
-                and str(host) not in ipaddress_set
-            ):
-                return str(host)
+        subnet_hosts = (
+            str(host)
+            for host in self.subnet.hosts()
+            if self._is_ip_usable(host, containing_networks)
+        )
+        # Bound fetched allocations to candidate addresses, not entire ancestors.
+        # Equality works on both SQLite text fields and PostgreSQL inet fields.
+        while True:
+            candidates = list(islice(subnet_hosts, 256))
+            if not candidates:
+                break
+            ipaddress_set = set(
+                related_ips.filter(ip_address__in=candidates)
+                .values_list("ip_address", flat=True)
+                .iterator()
+            )
+            for host in candidates:
+                if host not in ipaddress_set:
+                    return host
         return None
 
     def get_allocation(self, organization_filter=None):

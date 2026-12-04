@@ -5,6 +5,7 @@ from itertools import islice
 from unittest.mock import patch
 
 from django.core.exceptions import ValidationError
+from django.db.models import QuerySet
 from django.test import TestCase
 from swapper import load_model
 
@@ -835,3 +836,49 @@ class TestModels(CreateModelsMixin, TestCase):
             self._create_ipaddress(subnet=parent, ip_address="10.0.1.2")
             self.assertEqual(child.get_next_available_ip(), None)
             self.assertEqual(child.request_ip(), None)
+
+    def test_child_allocation_does_not_read_unrelated_parent_ips(self):
+        original_iterator = QuerySet.iterator
+        addresses_read = []
+
+        def track_addresses(queryset, *args, **kwargs):
+            for value in original_iterator(queryset, *args, **kwargs):
+                if queryset.model is IpAddress:
+                    addresses_read.append(value)
+                yield value
+
+        with self.subTest("IPv4 ancestor allocations outside the child"):
+            parent = self._create_subnet(subnet="10.0.0.0/24")
+            child = self._create_subnet(subnet="10.0.0.1/32", master_subnet=parent)
+            self._create_ipaddress(subnet=parent, ip_address="10.0.0.2")
+            self._create_ipaddress(subnet=parent, ip_address="10.0.0.10")
+            with patch.object(QuerySet, "iterator", track_addresses):
+                self.assertEqual(child.get_next_available_ip(), "10.0.0.1")
+            self.assertEqual(
+                addresses_read, [], "Child allocation must not fetch unrelated IPs."
+            )
+
+        with self.subTest("IPv6 ancestor allocations outside the child"):
+            addresses_read.clear()
+            parent = self._create_subnet(subnet="2001:db8::/120")
+            child = self._create_subnet(subnet="2001:db8::1/128", master_subnet=parent)
+            self._create_ipaddress(subnet=parent, ip_address="2001:db8::2")
+            self._create_ipaddress(subnet=parent, ip_address="2001:db8::10")
+            with patch.object(QuerySet, "iterator", track_addresses):
+                self.assertEqual(child.get_next_available_ip(), "2001:db8::1")
+            self.assertEqual(
+                addresses_read, [], "Child allocation must not fetch unrelated IPs."
+            )
+
+    def test_request_ip_after_full_allocation_batch(self):
+        parent = self._create_subnet(subnet="10.0.0.0/22")
+        child = self._create_subnet(subnet="10.0.0.0/23", master_subnet=parent)
+        # Bulk insertion keeps the allocation regression independent of validation.
+        IpAddress.objects.bulk_create(
+            [
+                IpAddress(subnet=parent, ip_address=str(address))
+                for address in islice(child.subnet.hosts(), 256)
+            ]
+        )
+        self.assertEqual(child.get_next_available_ip(), "10.0.1.1")
+        self.assertEqual(child.request_ip().ip_address, "10.0.1.1")
