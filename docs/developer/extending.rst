@@ -203,6 +203,13 @@ For more information, refer to the `"Migrations" section in the django
 documentation
 <https://docs.djangoproject.com/en/dev/topics/migrations/>`_.
 
+When upgrading an existing custom app, generate and apply its migrations
+again to include changes inherited from the abstract models. In
+particular, ``AbstractIpAddress.Meta`` defines a composite index on
+``subnet`` and ``ip_address`` so allocation batches do not repeatedly scan
+all addresses in related subnets. If your custom model overrides
+``Meta.indexes``, include the inherited indexes as well.
+
 10. Create the Admin
 --------------------
 

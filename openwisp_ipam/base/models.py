@@ -540,6 +540,8 @@ class AbstractIpAddress(TimeStampedEditableModel):
         abstract = True
         verbose_name = _("IP address")
         verbose_name_plural = _("IP addresses")
+        # Candidate batches must not rescan every allocation in each related subnet.
+        indexes = [models.Index(fields=["subnet", "ip_address"])]
 
     def __str__(self):
         return self.ip_address

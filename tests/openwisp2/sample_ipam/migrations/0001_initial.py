@@ -143,4 +143,10 @@ class Migration(migrations.Migration):
             model_name="subnet",
             index=models.Index(fields=["subnet"], name="subnet_idx"),
         ),
+        migrations.AddIndex(
+            model_name="ipaddress",
+            index=models.Index(
+                fields=["subnet", "ip_address"], name="sample_ipam_subnet__643acf_idx"
+            ),
+        ),
     ]

@@ -5,6 +5,7 @@ from itertools import islice
 from unittest.mock import patch
 
 from django.core.exceptions import ValidationError
+from django.db import connection
 from django.db.models import QuerySet
 from django.test import TestCase
 from swapper import load_model
@@ -882,3 +883,18 @@ class TestModels(CreateModelsMixin, TestCase):
         )
         self.assertEqual(child.get_next_available_ip(), "10.0.1.1")
         self.assertEqual(child.request_ip().ip_address, "10.0.1.1")
+
+    def test_ip_allocation_composite_index(self):
+        with connection.cursor() as cursor:
+            constraints = connection.introspection.get_constraints(
+                cursor, IpAddress._meta.db_table
+            )
+        self.assertIn(
+            ["subnet_id", "ip_address"],
+            [
+                constraint["columns"]
+                for constraint in constraints.values()
+                if constraint["index"]
+            ],
+            "Candidate batches need a composite index to avoid rescanning subnet IPs.",
+        )
