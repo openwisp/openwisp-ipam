@@ -816,3 +816,17 @@ class TestModels(CreateModelsMixin, TestCase):
             "“new-org”",
             str(context_manager.exception),
         )
+
+    def test_request_ip_skips_related_subnet_allocations(self):
+        parent = self._create_subnet(subnet="10.0.0.0/29")
+        child = self._create_subnet(subnet="10.0.0.0/30", master_subnet=parent)
+        grandchild = self._create_subnet(subnet="10.0.0.1/32", master_subnet=child)
+        self._create_ipaddress(subnet=grandchild, ip_address="10.0.0.1")
+
+        with self.subTest("parent skips descendant allocation"):
+            self.assertEqual(parent.get_next_available_ip(), "10.0.0.2")
+            self.assertEqual(parent.request_ip().ip_address, "10.0.0.2")
+
+        with self.subTest("child exhausted by ancestor and descendant allocations"):
+            self.assertEqual(child.get_next_available_ip(), None)
+            self.assertEqual(child.request_ip(), None)
