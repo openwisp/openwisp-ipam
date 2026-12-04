@@ -828,5 +828,10 @@ class TestModels(CreateModelsMixin, TestCase):
             self.assertEqual(parent.request_ip().ip_address, "10.0.0.2")
 
         with self.subTest("child exhausted by ancestor and descendant allocations"):
+            parent = self._create_subnet(subnet="10.0.1.0/29")
+            child = self._create_subnet(subnet="10.0.1.0/30", master_subnet=parent)
+            grandchild = self._create_subnet(subnet="10.0.1.1/32", master_subnet=child)
+            self._create_ipaddress(subnet=grandchild, ip_address="10.0.1.1")
+            self._create_ipaddress(subnet=parent, ip_address="10.0.1.2")
             self.assertEqual(child.get_next_available_ip(), None)
             self.assertEqual(child.request_ip(), None)
