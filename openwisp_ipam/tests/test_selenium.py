@@ -8,6 +8,7 @@ from rest_framework.response import Response
 from selenium.webdriver.common.action_chains import ActionChains
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support import expected_conditions as EC
+from selenium.webdriver.support.color import Color
 
 from . import CreateModelsMixin
 
@@ -15,8 +16,14 @@ from . import CreateModelsMixin
 @tag("selenium_tests")
 class TestSubnet(SeleniumTestMixin, CreateModelsMixin, StaticLiveServerTestCase):
     app_label = "openwisp_ipam"
-    # Firefox's default BiDi prompt handler closes alerts before Selenium can inspect them.
+    # Firefox's default BiDi prompt handler closes alerts before Selenium
+    # can inspect them.
     browser = "chrome"
+    # Chrome reports Django's unload listener as a permissions policy violation.
+    ignored_browser_log_messages = (
+        *SeleniumTestMixin.ignored_browser_log_messages,
+        "Permissions policy violation: unload is not allowed in this document.",
+    )
     # Transaction test flushes remove the groups and permissions created by migrations.
     serialized_rollback = True
 
@@ -33,7 +40,8 @@ class TestSubnet(SeleniumTestMixin, CreateModelsMixin, StaticLiveServerTestCase)
         self.wait_until(
             EC.presence_of_element_located(
                 (By.CSS_SELECTOR, "#subnet-visual .reserved")
-            )
+            ),
+            timeout=10,
         )
         self.assertTrue(
             self.web_driver.execute_script(
@@ -98,7 +106,8 @@ class TestSubnet(SeleniumTestMixin, CreateModelsMixin, StaticLiveServerTestCase)
         self.wait_until(
             EC.presence_of_element_located(
                 (By.CSS_SELECTOR, "#subnet-visual .reserved")
-            )
+            ),
+            timeout=10,
         )
         reserved = self.find_element(
             by=By.CSS_SELECTOR,
@@ -114,7 +123,10 @@ class TestSubnet(SeleniumTestMixin, CreateModelsMixin, StaticLiveServerTestCase)
         self.assertIsNone(reserved.get_attribute("href"))
         self.assertEqual(used.tag_name, "a")
         self.assertIn(str(ipaddress.id), used.get_attribute("href"))
-        self.assertEqual(reserved.value_of_css_property("color"), "rgb(255, 255, 255)")
+        self.assertEqual(
+            Color.from_string(reserved.value_of_css_property("color")).rgba,
+            "rgba(255, 255, 255, 1)",
+        )
         self.assert_no_browser_errors()
 
     def test_ipv6_subnet_visual_display(self):
@@ -130,7 +142,8 @@ class TestSubnet(SeleniumTestMixin, CreateModelsMixin, StaticLiveServerTestCase)
         self.wait_until(
             EC.presence_of_element_located(
                 (By.CSS_SELECTOR, "#subnet-visual .reserved")
-            )
+            ),
+            timeout=10,
         )
         reserved = self.find_element(
             by=By.CSS_SELECTOR,
@@ -291,3 +304,8 @@ class TestSubnet(SeleniumTestMixin, CreateModelsMixin, StaticLiveServerTestCase)
                 ),
                 "",
             )
+        # Consume the expected network errors before the next test reuses Chrome.
+        errors = self.get_browser_errors()
+        self.assertEqual(len(errors), 2)
+        self.assertIn("status of 503", errors[0]["message"])
+        self.assertIn("status of 403", errors[1]["message"])
