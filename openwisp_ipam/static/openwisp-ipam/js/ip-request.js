@@ -4,14 +4,29 @@
   "use strict";
 
   function getAvailableIp() {
+    var subnetId = $("#id_subnet").val();
+    $("#id_ip_address").val("");
     $.ajax({
       type: "GET",
-      url: django.ipamGetNextAvailableIpUrl.replace("0000", $("#id_subnet").val()),
+      url: django.ipamGetNextAvailableIpUrl.replace("0000", subnetId),
       success: function (res) {
+        // A slower response must not restore a suggestion for a previous subnet.
+        if ($("#id_subnet").val() !== subnetId) {
+          return;
+        }
         if (!res) {
           alert("No IP address available");
         }
         $("#id_ip_address").val(res);
+      },
+      error: function (response) {
+        if (response.status === 403 && $("#id_subnet").val() === subnetId) {
+          alert(
+            gettext(
+              "You do not have permission to get an available IP address for this subnet.",
+            ),
+          );
+        }
       },
     });
   }

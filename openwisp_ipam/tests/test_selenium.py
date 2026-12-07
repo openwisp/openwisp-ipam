@@ -136,3 +136,49 @@ class TestSubnet(SeleniumTestMixin, CreateModelsMixin, StaticLiveServerTestCase)
         self.assertEqual(reserved.value_of_css_property("width"), "240px")
         self.assertEqual(used.value_of_css_property("width"), "240px")
         self.assert_no_browser_errors()
+
+    def test_shared_subnet_denied_preview_clears_previous_suggestion(self):
+        organization = self._create_org(name="IP managers")
+        self._create_administrator(
+            organizations=[organization],
+            username="ip_manager",
+            password="tester",
+        )
+        owned = self._create_subnet(subnet="10.0.0.0/24", organization=organization)
+        shared = self._create_subnet(subnet="10.1.0.0/24", organization=None)
+        self.login(username="ip_manager", password="tester")
+        self.open(reverse(f"admin:{self.app_label}_ipaddress_add"))
+        self.web_driver.execute_script(
+            """
+            const subnet = django.jQuery("#id_subnet");
+            subnet.append(new Option("Owned", arguments[0], true, true))
+                .trigger("change");
+            """,
+            str(owned.pk),
+        )
+        self.wait_until(
+            lambda driver: driver.find_element(By.ID, "id_ip_address").get_attribute(
+                "value"
+            )
+            == "10.0.0.1"
+        )
+        self.web_driver.execute_script(
+            """
+            const subnet = django.jQuery("#id_subnet");
+            subnet.append(new Option("Shared", arguments[0], true, true))
+                .trigger("change");
+            """,
+            str(shared.pk),
+        )
+        self.wait_until(EC.alert_is_present())
+        alert = self.web_driver.switch_to.alert
+        self.assertEqual(
+            alert.text,
+            "You do not have permission to get an available IP address "
+            "for this subnet.",
+        )
+        alert.accept()
+        self.assertEqual(
+            self.web_driver.find_element(By.ID, "id_ip_address").get_attribute("value"),
+            "",
+        )
