@@ -1,7 +1,10 @@
+from unittest.mock import patch
+
 from django.contrib.staticfiles.testing import StaticLiveServerTestCase
 from django.test import tag
 from django.urls import reverse
 from openwisp_utils.tests import SeleniumTestMixin
+from rest_framework.response import Response
 from selenium.webdriver.common.action_chains import ActionChains
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support import expected_conditions as EC
@@ -12,6 +15,8 @@ from . import CreateModelsMixin
 @tag("selenium_tests")
 class TestSubnet(SeleniumTestMixin, CreateModelsMixin, StaticLiveServerTestCase):
     app_label = "openwisp_ipam"
+    # Firefox's default BiDi prompt handler closes alerts before Selenium can inspect them.
+    browser = "chrome"
     # Transaction test flushes remove the groups and permissions created by migrations.
     serialized_rollback = True
 
@@ -217,3 +222,72 @@ class TestSubnet(SeleniumTestMixin, CreateModelsMixin, StaticLiveServerTestCase)
             str(child2.pk),
         )
         self.assert_no_browser_errors()
+
+    def test_preview_failure_preserves_submitted_ip_and_reports_error(self):
+        subnet = self._create_subnet(name="First subnet", subnet="10.0.0.0/24")
+        self._create_subnet(name="Second subnet", subnet="10.0.1.0/24")
+        self._create_ipaddress(ip_address="10.0.0.42", subnet=subnet)
+        self.login()
+        self.open(reverse(f"admin:{self.app_label}_ipaddress_add"))
+        self.find_element(
+            by=By.CSS_SELECTOR, value="#select2-id_subnet-container"
+        ).click()
+        self.find_element(by=By.CSS_SELECTOR, value=".select2-search__field").send_keys(
+            "First subnet"
+        )
+        self.wait_until(
+            EC.element_to_be_clickable(
+                (By.XPATH, "//li[@role='option' and contains(., 'First subnet')]")
+            )
+        ).click()
+        self.wait_until(
+            lambda driver: driver.find_element(By.ID, "id_ip_address").get_attribute(
+                "value"
+            )
+            == "10.0.0.1"
+        )
+        ip_field = self.find_element(by=By.ID, value="id_ip_address")
+        ip_field.clear()
+        ip_field.send_keys("10.0.0.42")
+        with patch(
+            "openwisp_ipam.api.views.AvailableIpView.get",
+            return_value=Response(status=503),
+        ) as preview:
+            self.find_element(by=By.NAME, value="_save").click()
+            alert = self.wait_until(EC.alert_is_present())
+            self.assertEqual(
+                alert.text,
+                "Could not get an available IP address. Please try again.",
+            )
+            alert.accept()
+            self.assertEqual(
+                self.find_element(by=By.ID, value="id_ip_address").get_attribute(
+                    "value"
+                ),
+                "10.0.0.42",
+            )
+            preview.return_value = Response(status=403)
+            self.find_element(
+                by=By.CSS_SELECTOR, value="#select2-id_subnet-container"
+            ).click()
+            self.find_element(
+                by=By.CSS_SELECTOR, value=".select2-search__field"
+            ).send_keys("Second subnet")
+            self.wait_until(
+                EC.element_to_be_clickable(
+                    (By.XPATH, "//li[@role='option' and contains(., 'Second subnet')]")
+                )
+            ).click()
+            alert = self.wait_until(EC.alert_is_present())
+            self.assertEqual(
+                alert.text,
+                "You do not have permission to get an available IP address "
+                "for this subnet.",
+            )
+            alert.accept()
+            self.assertEqual(
+                self.find_element(by=By.ID, value="id_ip_address").get_attribute(
+                    "value"
+                ),
+                "",
+            )
