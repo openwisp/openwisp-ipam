@@ -12,6 +12,8 @@ from . import CreateModelsMixin
 @tag("selenium_tests")
 class TestSubnet(SeleniumTestMixin, CreateModelsMixin, StaticLiveServerTestCase):
     app_label = "openwisp_ipam"
+    # Transaction test flushes remove the groups and permissions created by migrations.
+    serialized_rollback = True
 
     def setUp(self):
         self._create_admin(username=self.admin_username, password=self.admin_password)
