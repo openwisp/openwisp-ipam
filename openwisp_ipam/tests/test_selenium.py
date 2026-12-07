@@ -139,48 +139,81 @@ class TestSubnet(SeleniumTestMixin, CreateModelsMixin, StaticLiveServerTestCase)
         self.assertEqual(used.value_of_css_property("width"), "240px")
         self.assert_no_browser_errors()
 
-    def test_shared_subnet_denied_preview_clears_previous_suggestion(self):
-        organization = self._create_org(name="IP managers")
+    def test_manager_ip_suggestions_for_children_of_shared_subnet(self):
+        org1 = self._create_org(name="Organization 1")
+        org2 = self._create_org(name="Organization 2")
         self._create_administrator(
-            organizations=[organization],
+            organizations=[org1, org2],
             username="ip_manager",
             password="tester",
         )
-        owned = self._create_subnet(subnet="10.0.0.0/24", organization=organization)
-        shared = self._create_subnet(subnet="10.1.0.0/24", organization=None)
+        master = self._create_subnet(subnet="10.0.0.0/16", organization=None)
+        child1 = self._create_subnet(
+            name="First managed child",
+            subnet="10.0.0.0/24",
+            organization=org1,
+            master_subnet=master,
+        )
+        child2 = self._create_subnet(
+            name="Second managed child",
+            subnet="10.0.1.0/24",
+            organization=org2,
+            master_subnet=master,
+        )
+        self._create_ipaddress(ip_address="10.0.0.1", subnet=master)
+        self._create_ipaddress(ip_address="10.0.1.1", subnet=master)
         self.login(username="ip_manager", password="tester")
         self.open(reverse(f"admin:{self.app_label}_ipaddress_add"))
-        self.web_driver.execute_script(
-            """
-            const subnet = django.jQuery("#id_subnet");
-            subnet.append(new Option("Owned", arguments[0], true, true))
-                .trigger("change");
-            """,
-            str(owned.pk),
+        self.find_element(
+            by=By.CSS_SELECTOR, value="#select2-id_subnet-container"
+        ).click()
+        self.find_element(by=By.CSS_SELECTOR, value=".select2-search__field").send_keys(
+            "First managed child"
         )
+        result = self.wait_until(
+            EC.element_to_be_clickable(
+                (
+                    By.XPATH,
+                    "//li[@role='option' and contains(., 'First managed child')]",
+                )
+            )
+        )
+        self.assertIn("First managed child", result.text)
+        result.click()
         self.wait_until(
             lambda driver: driver.find_element(By.ID, "id_ip_address").get_attribute(
                 "value"
             )
-            == "10.0.0.1"
+            == "10.0.0.2"
         )
-        self.web_driver.execute_script(
-            """
-            const subnet = django.jQuery("#id_subnet");
-            subnet.append(new Option("Shared", arguments[0], true, true))
-                .trigger("change");
-            """,
-            str(shared.pk),
-        )
-        self.wait_until(EC.alert_is_present())
-        alert = self.web_driver.switch_to.alert
         self.assertEqual(
-            alert.text,
-            "You do not have permission to get an available IP address "
-            "for this subnet.",
+            self.web_driver.find_element(By.ID, "id_subnet").get_attribute("value"),
+            str(child1.pk),
         )
-        alert.accept()
+        self.find_element(
+            by=By.CSS_SELECTOR, value="#select2-id_subnet-container"
+        ).click()
+        self.find_element(by=By.CSS_SELECTOR, value=".select2-search__field").send_keys(
+            "Second managed child"
+        )
+        result = self.wait_until(
+            EC.element_to_be_clickable(
+                (
+                    By.XPATH,
+                    "//li[@role='option' and contains(., 'Second managed child')]",
+                )
+            )
+        )
+        self.assertIn("Second managed child", result.text)
+        result.click()
+        self.wait_until(
+            lambda driver: driver.find_element(By.ID, "id_ip_address").get_attribute(
+                "value"
+            )
+            == "10.0.1.2"
+        )
         self.assertEqual(
-            self.web_driver.find_element(By.ID, "id_ip_address").get_attribute("value"),
-            "",
+            self.web_driver.find_element(By.ID, "id_subnet").get_attribute("value"),
+            str(child2.pk),
         )
+        self.assert_no_browser_errors()
