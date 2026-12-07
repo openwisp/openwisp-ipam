@@ -4,6 +4,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
 from django.urls import reverse
 from openwisp_users.tests.utils import TestMultitenantAdminMixin
+from rest_framework import status
 from swapper import load_model
 
 from openwisp_ipam.api.utils import AuthorizeCSVImport
@@ -560,3 +561,64 @@ class TestMultitenantApi(
 
         with self.assertRaises(NotImplementedError):
             AuthorizeCSVImport.get_user_organizations(self)
+
+    def test_manager_cannot_preview_or_request_ip_from_empty_shared_subnet(self):
+        subnet = self._create_subnet(subnet="10.0.0.0/29", organization=None)
+        self._login(username="user_a", password="tester")
+        preview = self.client.get(
+            reverse("ipam:get_next_available_ip", args=(subnet.pk,))
+        )
+        response = self.client.post(
+            reverse("ipam:request_ip", args=(subnet.pk,)),
+            data=self._post_data(subnet=str(subnet.pk), description="Testing"),
+            content_type="application/json",
+        )
+        self.assertEqual(preview.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(IpAddress.objects.filter(subnet=subnet).count(), 0)
+
+    def test_manager_cannot_infer_private_child_allocations_from_shared_subnet(self):
+        subnet = self._create_subnet(subnet="10.0.0.0/29", organization=None)
+        private_child = self._create_subnet(
+            subnet="10.0.0.1/32",
+            organization=self._get_org(org_name="org_b"),
+            master_subnet=subnet,
+        )
+        self._login(username="user_a", password="tester")
+        preview_url = reverse("ipam:get_next_available_ip", args=(subnet.pk,))
+        before = self.client.get(preview_url)
+        self._create_ipaddress(ip_address="10.0.0.1", subnet=private_child)
+        after = self.client.get(preview_url)
+        response = self.client.post(
+            reverse("ipam:request_ip", args=(subnet.pk,)),
+            data=self._post_data(subnet=str(subnet.pk), description="Testing"),
+            content_type="application/json",
+        )
+        self.assertEqual(before.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(after.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(before.data, after.data)
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(IpAddress.objects.filter(subnet=subnet).count(), 0)
+
+    def test_superuser_can_preview_and_request_ip_from_shared_subnet(self):
+        subnet = self._create_subnet(subnet="10.0.0.0/29", organization=None)
+        private_child = self._create_subnet(
+            subnet="10.0.0.1/32",
+            organization=self._get_org(org_name="org_b"),
+            master_subnet=subnet,
+        )
+        self._create_ipaddress(ip_address="10.0.0.1", subnet=private_child)
+        self._login(username="superuser", password="tester")
+        preview = self.client.get(
+            reverse("ipam:get_next_available_ip", args=(subnet.pk,))
+        )
+        response = self.client.post(
+            reverse("ipam:request_ip", args=(subnet.pk,)),
+            data=self._post_data(subnet=str(subnet.pk), description="Testing"),
+            content_type="application/json",
+        )
+        self.assertEqual(preview.status_code, status.HTTP_200_OK)
+        self.assertEqual(preview.data, "10.0.0.2")
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(response.data["ip_address"], "10.0.0.2")
+        self.assertEqual(IpAddress.objects.filter(subnet=subnet).count(), 1)
