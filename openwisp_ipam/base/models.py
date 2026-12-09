@@ -430,13 +430,31 @@ class AbstractSubnet(ShareableOrgMixin, TimeStampedEditableModel):
         except subnet_model.DoesNotExist:
             try:
                 subnet = subnet_model(
-                    name=subnet_name, subnet=subnet_value, organization=subnet_org
+                    name=subnet_name,
+                    subnet=subnet_value,
+                    organization=subnet_org,
+                    master_subnet=self._get_master_subnet(subnet_value, subnet_org),
                 )
                 subnet.full_clean()
                 subnet.save()
-            except ValidationError as e:
+            except (ValidationError, ValueError) as e:
                 raise CsvImportException(str(e))
         return subnet
+
+    def _get_master_subnet(self, subnet, organization):
+        """Return the smallest existing subnet that contains ``subnet``."""
+        network = ip_network(subnet)
+        candidates = load_model("openwisp_ipam", "Subnet").objects.filter(
+            Q(organization=organization) | Q(organization__isnull=True)
+        )
+        parents = [
+            candidate
+            for candidate in candidates.only("subnet", "organization")
+            if ip_network(candidate.subnet).version == network.version
+            and ip_network(candidate.subnet) != network
+            and network.subnet_of(ip_network(candidate.subnet))
+        ]
+        return max(parents, key=lambda s: ip_network(s.subnet).prefixlen, default=None)
 
     def _read_ipaddress_data(self, reader, subnet):
         ipaddress_model = load_model("openwisp_ipam", "IpAddress")

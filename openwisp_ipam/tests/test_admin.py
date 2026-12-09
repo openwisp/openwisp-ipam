@@ -235,6 +235,28 @@ class TestAdmin(CreateModelsMixin, PostDataMixin, TestCase):
         self.assertEqual(str(IpAddress.objects.all()[2].ip_address), "10.27.1.253")
         self.assertEqual(str(IpAddress.objects.all()[3].ip_address), "10.27.1.254")
 
+    def test_csv_upload_nested_subnet(self):
+        root = self._create_subnet(name="Root", subnet="10.0.0.0/16")
+        parent = self._create_subnet(
+            name="Parent", subnet="10.0.0.0/20", master_subnet=root
+        )
+        csv_data = """Child,
+        10.0.1.0/24,
+        test-org,
+        ,
+        ip address,description
+        10.0.1.5,dev"""
+        csvfile = SimpleUploadedFile("data.csv", bytes(csv_data, "utf-8"))
+        response = self.client.post(
+            reverse("admin:ipam_import_subnet"),
+            {"csvfile": csvfile},
+            follow=True,
+        )
+        self.assertEqual(response.status_code, 200)
+        child = Subnet.objects.get(subnet="10.0.1.0/24")
+        self.assertEqual(child.master_subnet, parent)
+        self.assertTrue(child.ipaddress_set.filter(ip_address="10.0.1.5").exists())
+
     def test_existing_csv_data(self):
         subnet = self._create_subnet(name="Monachers - Matera", subnet="10.27.1.0/24")
         self._create_ipaddress(
