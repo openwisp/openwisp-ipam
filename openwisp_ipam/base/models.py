@@ -443,7 +443,7 @@ class AbstractSubnet(ShareableOrgMixin, TimeStampedEditableModel):
 
     def _get_master_subnet(self, subnet, organization):
         """Return the smallest existing subnet that contains ``subnet``."""
-        network = ip_network(subnet)
+        network = ip_network(subnet, strict=False)
         candidates = load_model("openwisp_ipam", "Subnet").objects.filter(
             Q(organization=organization) | Q(organization__isnull=True)
         )

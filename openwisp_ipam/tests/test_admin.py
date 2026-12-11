@@ -236,26 +236,48 @@ class TestAdmin(CreateModelsMixin, PostDataMixin, TestCase):
         self.assertEqual(str(IpAddress.objects.all()[3].ip_address), "10.27.1.254")
 
     def test_csv_upload_nested_subnet(self):
-        root = self._create_subnet(name="Root", subnet="10.0.0.0/16")
-        parent = self._create_subnet(
-            name="Parent", subnet="10.0.0.0/20", master_subnet=root
-        )
-        csv_data = """Child,
-        10.0.1.0/24,
-        test-org,
-        ,
-        ip address,description
-        10.0.1.5,dev"""
-        csvfile = SimpleUploadedFile("data.csv", bytes(csv_data, "utf-8"))
-        response = self.client.post(
-            reverse("admin:ipam_import_subnet"),
-            {"csvfile": csvfile},
-            follow=True,
-        )
-        self.assertEqual(response.status_code, 200)
-        child = Subnet.objects.get(subnet="10.0.1.0/24")
-        self.assertEqual(child.master_subnet, parent)
-        self.assertTrue(child.ipaddress_set.filter(ip_address="10.0.1.5").exists())
+        def import_subnet(subnet):
+            csv_data = f"""Child,
+            {subnet},
+            test-org,
+            ,
+            ip address,description"""
+            csvfile = SimpleUploadedFile("data.csv", bytes(csv_data, "utf-8"))
+            response = self.client.post(
+                reverse("admin:ipam_import_subnet"),
+                {"csvfile": csvfile},
+                follow=True,
+            )
+            self.assertEqual(response.status_code, 200)
+            return Subnet.objects.get(subnet=subnet)
+
+        with self.subTest("smallest parent of the same organization"):
+            root = self._create_subnet(name="Root", subnet="10.0.0.0/16")
+            parent = self._create_subnet(
+                name="Parent", subnet="10.0.0.0/20", master_subnet=root
+            )
+            self.assertEqual(import_subnet("10.0.1.0/24").master_subnet, parent)
+
+        with self.subTest("shared parent"):
+            shared = self._create_subnet(
+                name="Shared", subnet="10.1.0.0/16", organization=None
+            )
+            self.assertEqual(import_subnet("10.1.1.0/24").master_subnet, shared)
+
+        with self.subTest("parent of another organization is ignored"):
+            own = self._create_subnet(name="Own", subnet="10.2.0.0/16")
+            self._create_subnet(
+                name="Foreign",
+                subnet="10.2.0.0/20",
+                organization=self._create_org(name="org2", slug="org2"),
+            )
+            self.assertEqual(import_subnet("10.2.1.0/24").master_subnet, own)
+
+        with self.subTest("subnet with host bits is normalized"):
+            parent = self._create_subnet(name="Parent", subnet="10.3.0.0/16")
+            child = import_subnet("10.3.1.5/24")
+            self.assertEqual(str(child.subnet), "10.3.1.0/24")
+            self.assertEqual(child.master_subnet, parent)
 
     def test_existing_csv_data(self):
         subnet = self._create_subnet(name="Monachers - Matera", subnet="10.27.1.0/24")
