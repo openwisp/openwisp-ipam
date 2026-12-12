@@ -6,7 +6,10 @@ import swapper
 from django import forms
 from django.contrib import admin, messages
 from django.contrib.admin import ModelAdmin
-from django.http import HttpResponse
+from django.contrib.admin.utils import unquote
+from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
+from django.db.models import Q
+from django.http import Http404, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import path, re_path, reverse
 from django.utils.translation import gettext_lazy as _
@@ -24,9 +27,22 @@ Subnet = swapper.load_model("openwisp_ipam", "Subnet")
 IpAddress = swapper.load_model("openwisp_ipam", "IpAddress")
 
 
+class IpamVersionAdmin(VersionAdmin):
+    def revision_view(self, request, object_id, version_id, extra_context=None):
+        if request.method == "POST":
+            # VersionAdmin restores historical values before checking the form.
+            # Check change permission against the current object first.
+            obj = self.get_object(request, unquote(object_id))
+            if obj is None:
+                raise Http404
+            if not self.has_change_permission(request, obj):
+                raise DjangoPermissionDenied
+        return super().revision_view(request, object_id, version_id, extra_context)
+
+
 @admin.register(Subnet)
 class SubnetAdmin(
-    VersionAdmin,
+    IpamVersionAdmin,
     MultitenantAdminMixin,
     TimeReadonlyAdminMixin,
     ModelAdmin,
@@ -35,6 +51,7 @@ class SubnetAdmin(
     app_label = "openwisp_ipam"
     change_form_template = "admin/openwisp-ipam/subnet/change_form.html"
     change_list_template = "admin/openwisp-ipam/subnet/change_list.html"
+    multitenant_shared_relations = ["master_subnet"]
     list_display = [
         "name",
         "organization",
@@ -67,8 +84,14 @@ class SubnetAdmin(
         instance_root = instance
         while instance_root.master_subnet:
             instance_root = instance_root.master_subnet
-        # Get instances for all subnets for root master_subnet
-        instance_subnets = Subnet.objects.filter(
+        hierarchy = Subnet.objects.all()
+        if not request.user.is_superuser:
+            # Shared parents may have children owned by different organizations.
+            hierarchy = hierarchy.filter(
+                Q(organization__in=request.user.organizations_managed)
+                | Q(organization__isnull=True)
+            )
+        instance_subnets = hierarchy.filter(
             subnet=instance_root.subnet, organization=instance_root.organization
         ).values("master_subnet", "pk", "name", "subnet")
         # Make subnet tree
@@ -77,18 +100,24 @@ class SubnetAdmin(
         while instance_subnets:
             instance_subnets = Subnet.objects.none()
             for slave_subnet in subnet_tree[collection_depth]:
-                instance_subnets = instance_subnets | Subnet.objects.filter(
+                instance_subnets = instance_subnets | hierarchy.filter(
                     master_subnet=slave_subnet["pk"]
                 ).values("master_subnet", "pk", "name", "subnet")
             subnet_tree.append(instance_subnets)
             collection_depth += 1
 
+        is_org_active = instance.organization is None or instance.organization.is_active
+        has_ipaddress_add_permission = is_org_active and self.admin_site._registry[
+            IpAddress
+        ].has_add_permission(request)
         extra_context = {
             "original": instance,
             "ipaddress_add_url": ipaddress_add_url,
             "ipaddress_change_url": ipaddress_change_url,
             "subnet_change_url": subnet_change_url,
             "subnet_tree": subnet_tree,
+            "has_ipaddress_add_permission": has_ipaddress_add_permission,
+            "is_organization_active": is_org_active,
         }
         return super().change_view(request, object_id, form_url, extra_context)
 
@@ -192,7 +221,7 @@ class IpAddressAdminForm(forms.ModelForm):
 
 @admin.register(IpAddress)
 class IpAddressAdmin(
-    VersionAdmin, MultitenantAdminMixin, TimeReadonlyAdminMixin, ModelAdmin
+    IpamVersionAdmin, MultitenantAdminMixin, TimeReadonlyAdminMixin, ModelAdmin
 ):
     form = IpAddressAdminForm
     change_form_template = "admin/openwisp-ipam/ip_address/change_form.html"
