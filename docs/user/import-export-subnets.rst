@@ -38,7 +38,9 @@ Data can be imported via the admin interface or by using a management
 command. The imported data file can be in `.csv` and `.xlsx` format. While
 importing data for ip addresses, the system checks if the subnet specified
 in the import file exists or not. If the subnet does not exists it will be
-created while importing data.
+created while importing data. If the new subnet is contained in an
+existing subnet of the same organization (or in a shared subnet), the
+smallest one containing it is set as its master subnet.
 
 From Management Command
 ~~~~~~~~~~~~~~~~~~~~~~~
