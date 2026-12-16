@@ -722,7 +722,7 @@ class TestMultitenantApi(
         with self.assertRaises(NotImplementedError):
             AuthorizeCSVImport.get_user_organizations(self)
 
-    def test_administrator_can_create_and_update_child_of_shared_subnet(self):
+    def test_administrator_cannot_create_or_update_child_of_shared_subnet(self):
         org_a = self._get_org(org_name="org_a")
         shared = self._create_subnet(subnet="10.0.0.0/24", organization=None)
         self._login(username="administrator", password="tester")
@@ -732,19 +732,32 @@ class TestMultitenantApi(
             "organization": str(org_a.pk),
             "master_subnet": str(shared.pk),
         }
-        response = self.client.post(
-            reverse("ipam:subnet_list_create"), data, content_type="application/json"
-        )
-        self.assertEqual(response.status_code, 201, response.data)
-        child = Subnet.objects.get(pk=response.data["id"])
-        self.assertEqual(child.master_subnet_id, shared.pk)
-        data["name"] = "Renamed child"
-        response = self.client.put(
-            reverse("ipam:subnet", args=[child.pk]),
-            data,
-            content_type="application/json",
-        )
-        self.assertEqual(response.status_code, 200, response.data)
-        child.refresh_from_db()
-        self.assertEqual(child.name, data["name"])
-        self.assertEqual(child.master_subnet_id, shared.pk)
+        with self.subTest("create child"):
+            response = self.client.post(
+                reverse("ipam:subnet_list_create"),
+                data,
+                content_type="application/json",
+            )
+            self.assertEqual(response.status_code, 400, response.data)
+            self.assertIn("master_subnet", response.data)
+            self.assertEqual(Subnet.objects.filter(name=data["name"]).count(), 0)
+
+        with self.subTest("update existing child"):
+            update_data = data.copy()
+            update_data["subnet"] = "10.0.0.16/28"
+            child = self._create_subnet(
+                name="Original child",
+                subnet=update_data["subnet"],
+                organization=org_a,
+                master_subnet=shared,
+            )
+            response = self.client.put(
+                reverse("ipam:subnet", args=[child.pk]),
+                update_data,
+                content_type="application/json",
+            )
+            self.assertEqual(response.status_code, 400, response.data)
+            self.assertIn("master_subnet", response.data)
+            child.refresh_from_db()
+            self.assertEqual(child.name, "Original child")
+            self.assertEqual(child.master_subnet_id, shared.pk)
