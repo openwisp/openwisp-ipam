@@ -7,7 +7,10 @@ from django import forms
 from django.contrib import admin, messages
 from django.contrib.admin import ModelAdmin
 from django.contrib.admin.utils import unquote
-from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
+from django.core.exceptions import (
+    ObjectDoesNotExist,
+    PermissionDenied as DjangoPermissionDenied,
+)
 from django.db.models import Q
 from django.http import Http404, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
@@ -17,6 +20,7 @@ from openwisp_users.multitenancy import MultitenantAdminMixin, MultitenantOrgFil
 from openwisp_utils.admin import TimeReadonlyAdminMixin
 from rest_framework.exceptions import PermissionDenied
 from reversion.admin import VersionAdmin
+from reversion.models import Version
 
 from .api.utils import AuthorizeCSVOrgManaged, CsvImportAPIException
 from .base.forms import IpAddressImportForm
@@ -37,7 +41,43 @@ class IpamVersionAdmin(VersionAdmin):
                 raise Http404
             if not self.has_change_permission(request, obj):
                 raise DjangoPermissionDenied
+            version = get_object_or_404(
+                Version.objects.get_for_object(obj), pk=version_id
+            )
+            self._check_version_permission(request, version)
         return super().revision_view(request, object_id, version_id, extra_context)
+
+    def recover_view(self, request, version_id, extra_context=None):
+        if request.method == "POST":
+            if not self.has_add_permission(request):
+                raise DjangoPermissionDenied
+            version = get_object_or_404(
+                Version.objects.get_for_model(self.model), pk=version_id
+            )
+            self._check_version_permission(request, version)
+        return super().recover_view(request, version_id, extra_context)
+
+    def _check_version_permission(self, request, version):
+        # A restored object outside the admin queryset causes a redirect, which
+        # reversion treats as success and commits before building the form.
+        values = version.field_dict
+        historical = self.model(
+            **{
+                field.attname: values[field.attname]
+                for field in self.model._meta.concrete_fields
+                if field.attname in values
+            }
+        )
+        try:
+            organization = self.get_object_organization(historical)
+        except ObjectDoesNotExist:
+            raise DjangoPermissionDenied
+        if not self.has_change_permission(request, historical):
+            raise DjangoPermissionDenied
+        if not request.user.is_superuser and (
+            organization is None or not request.user.is_manager(organization)
+        ):
+            raise DjangoPermissionDenied
 
 
 @admin.register(Subnet)

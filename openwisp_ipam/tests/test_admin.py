@@ -913,3 +913,209 @@ class TestAdmin(TestDisabledOrgAdminMixin, CreateModelsMixin, PostDataMixin, Tes
         self.assertEqual(response.status_code, 403)
         ip_address.refresh_from_db()
         self.assertEqual(ip_address.subnet_id, disabled_subnet.pk)
+
+    def test_manager_cannot_restore_subnet_to_disabled_org(self):
+        active_org = self._create_org(name="active-org", slug="active-org")
+        disabled_org = self._create_org(name="disabled-org", slug="disabled-org")
+        manager = self._create_administrator(organizations=[active_org, disabled_org])
+        with reversion.create_revision():
+            subnet = self._create_subnet(
+                subnet="10.89.0.0/24", organization=disabled_org
+            )
+        version = Version.objects.get_for_object(subnet).first()
+        subnet.organization = active_org
+        subnet.save()
+        disabled_org.is_active = False
+        disabled_org.save(update_fields=["is_active"])
+        self.client.force_login(manager)
+
+        response = self.client.post(
+            reverse(
+                f"admin:{self.app_label}_subnet_revision", args=[subnet.pk, version.pk]
+            ),
+            {
+                "name": subnet.name,
+                "subnet": "10.89.0.0/24",
+                "organization": str(disabled_org.pk),
+                "description": "",
+                "_save": "Save",
+            },
+        )
+        subnet.refresh_from_db()
+        self.assertEqual(subnet.organization_id, active_org.pk)
+        self.assertEqual(response.status_code, 403)
+
+    def test_manager_cannot_restore_ip_to_disabled_org(self):
+        active_org = self._create_org(name="active-org", slug="active-org")
+        disabled_org = self._create_org(name="disabled-org", slug="disabled-org")
+        manager = self._create_administrator(organizations=[active_org, disabled_org])
+        active_subnet = self._create_subnet(
+            subnet="10.90.0.0/24", organization=active_org
+        )
+        disabled_subnet = self._create_subnet(
+            subnet="10.90.0.0/24", organization=disabled_org
+        )
+        with reversion.create_revision():
+            ip_address = self._create_ipaddress(
+                ip_address="10.90.0.5", subnet=disabled_subnet
+            )
+        version = Version.objects.get_for_object(ip_address).first()
+        ip_address.subnet = active_subnet
+        ip_address.save()
+        disabled_org.is_active = False
+        disabled_org.save(update_fields=["is_active"])
+        self.client.force_login(manager)
+
+        response = self.client.post(
+            reverse(
+                f"admin:{self.app_label}_ipaddress_revision",
+                args=[ip_address.pk, version.pk],
+            ),
+            {
+                "ip_address": "10.90.0.5",
+                "subnet": str(disabled_subnet.pk),
+                "description": "",
+                "_save": "Save",
+            },
+        )
+        ip_address.refresh_from_db()
+        self.assertEqual(ip_address.subnet_id, active_subnet.pk)
+        self.assertEqual(response.status_code, 403)
+
+    def test_manager_cannot_restore_subnet_to_unmanaged_org(self):
+        managed_org = self._create_org(name="managed-org", slug="managed-org")
+        unmanaged_org = self._create_org(name="unmanaged-org", slug="unmanaged-org")
+        manager = self._create_administrator(organizations=[managed_org])
+        with reversion.create_revision():
+            subnet = self._create_subnet(
+                subnet="10.91.0.0/24", organization=unmanaged_org
+            )
+        version = Version.objects.get_for_object(subnet).first()
+        subnet.organization = managed_org
+        subnet.save()
+        self.client.force_login(manager)
+
+        response = self.client.post(
+            reverse(
+                f"admin:{self.app_label}_subnet_revision", args=[subnet.pk, version.pk]
+            ),
+            {
+                "name": subnet.name,
+                "subnet": "10.91.0.0/24",
+                "organization": str(unmanaged_org.pk),
+                "description": "",
+                "_save": "Save",
+            },
+        )
+        subnet.refresh_from_db()
+        self.assertEqual(subnet.organization_id, managed_org.pk)
+        self.assertEqual(response.status_code, 403)
+
+    def test_manager_cannot_recover_subnet_in_disabled_org(self):
+        active_org = self._create_org(name="active-org", slug="active-org")
+        disabled_org = self._create_org(name="disabled-org", slug="disabled-org")
+        manager = self._create_administrator(organizations=[active_org, disabled_org])
+        with reversion.create_revision():
+            subnet = self._create_subnet(
+                subnet="10.92.0.0/24", organization=disabled_org
+            )
+        version = Version.objects.get_for_object(subnet).first()
+        subnet_pk = subnet.pk
+        subnet.delete()
+        disabled_org.is_active = False
+        disabled_org.save(update_fields=["is_active"])
+        self.client.force_login(manager)
+
+        response = self.client.post(
+            reverse(f"admin:{self.app_label}_subnet_recover", args=[version.pk]),
+            {
+                "name": "test subnet",
+                "subnet": "10.92.0.0/24",
+                "organization": str(disabled_org.pk),
+                "description": "",
+                "_save": "Save",
+            },
+        )
+        self.assertEqual(Subnet.objects.filter(pk=subnet_pk).count(), 0)
+        self.assertEqual(response.status_code, 403)
+
+    def test_manager_can_restore_subnet_in_managed_org(self):
+        managed_org = self._create_org(name="managed-org", slug="managed-org")
+        manager = self._create_administrator(organizations=[managed_org])
+        with reversion.create_revision():
+            subnet = self._create_subnet(
+                name="Original", subnet="10.93.0.0/24", organization=managed_org
+            )
+        version = Version.objects.get_for_object(subnet).first()
+        subnet.name = "Changed"
+        subnet.save()
+        self.client.force_login(manager)
+
+        response = self.client.post(
+            reverse(
+                f"admin:{self.app_label}_subnet_revision", args=[subnet.pk, version.pk]
+            ),
+            {
+                "name": "Original",
+                "subnet": "10.93.0.0/24",
+                "organization": str(managed_org.pk),
+                "description": "",
+                "_save": "Save",
+            },
+        )
+        self.assertEqual(response.status_code, 302)
+        subnet.refresh_from_db()
+        self.assertEqual(subnet.name, "Original")
+        self.assertEqual(subnet.organization_id, managed_org.pk)
+
+    def test_manager_cannot_recover_ip_in_disabled_org(self):
+        active_org = self._create_org(name="active-org", slug="active-org")
+        disabled_org = self._create_org(name="disabled-org", slug="disabled-org")
+        manager = self._create_administrator(organizations=[active_org, disabled_org])
+        subnet = self._create_subnet(subnet="10.94.0.0/24", organization=disabled_org)
+        with reversion.create_revision():
+            ip_address = self._create_ipaddress(ip_address="10.94.0.5", subnet=subnet)
+        version = Version.objects.get_for_object(ip_address).first()
+        ip_address_pk = ip_address.pk
+        ip_address.delete()
+        disabled_org.is_active = False
+        disabled_org.save(update_fields=["is_active"])
+        self.client.force_login(manager)
+
+        response = self.client.post(
+            reverse(f"admin:{self.app_label}_ipaddress_recover", args=[version.pk]),
+            {
+                "ip_address": "10.94.0.5",
+                "subnet": str(subnet.pk),
+                "description": "",
+                "_save": "Save",
+            },
+        )
+        self.assertEqual(IpAddress.objects.filter(pk=ip_address_pk).count(), 0)
+        self.assertEqual(response.status_code, 403)
+
+    def test_manager_can_recover_subnet_in_managed_org(self):
+        managed_org = self._create_org(name="managed-org", slug="managed-org")
+        manager = self._create_administrator(organizations=[managed_org])
+        with reversion.create_revision():
+            subnet = self._create_subnet(
+                name="Recover", subnet="10.95.0.0/24", organization=managed_org
+            )
+        version = Version.objects.get_for_object(subnet).first()
+        subnet_pk = subnet.pk
+        subnet.delete()
+        self.client.force_login(manager)
+
+        response = self.client.post(
+            reverse(f"admin:{self.app_label}_subnet_recover", args=[version.pk]),
+            {
+                "name": "Recover",
+                "subnet": "10.95.0.0/24",
+                "organization": str(managed_org.pk),
+                "description": "",
+                "_save": "Save",
+            },
+        )
+        self.assertEqual(response.status_code, 302)
+        subnet = Subnet.objects.get(pk=subnet_pk)
+        self.assertEqual(subnet.organization_id, managed_org.pk)
