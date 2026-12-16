@@ -294,12 +294,22 @@ class AbstractSubnet(ShareableOrgMixin, TimeStampedEditableModel):
         """Return the next assignable, unallocated IP address in this subnet.
 
         Usability is checked against this subnet and its ancestors. Existing
-        IP address records directly assigned to this subnet are skipped.
+        IP address records in this subnet, its ancestors and descendants are
+        skipped, matching duplicate validation when the address is saved.
         """
-        ipaddress_set = set(self.ipaddress_set.values_list("ip_address", flat=True))
+        related_ips = (
+            load_model("openwisp_ipam", "IpAddress")
+            .objects.filter(subnet_id__in=self.get_related_subnet_pks())
+            .values_list("ip_address", flat=True)
+            .iterator()
+        )
+        # Filter as addresses are read so unrelated ancestor IPs are not retained.
+        # Python membership also works with SQLite text and PostgreSQL inet fields.
+        ipaddress_set = set(
+            address for address in related_ips if ip_address(address) in self.subnet
+        )
         containing_networks = self._get_containing_networks()
-        subnet_hosts = self.subnet.hosts()
-        for host in subnet_hosts:
+        for host in self.subnet.hosts():
             if (
                 self._is_ip_usable(host, containing_networks)
                 and str(host) not in ipaddress_set

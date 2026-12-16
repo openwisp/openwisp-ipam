@@ -5,7 +5,9 @@ from itertools import islice
 from unittest.mock import patch
 
 from django.core.exceptions import ValidationError
+from django.db import connection
 from django.test import TestCase
+from django.test.utils import CaptureQueriesContext
 from swapper import load_model
 
 from openwisp_ipam.base.models import CsvImportException
@@ -816,3 +818,69 @@ class TestModels(CreateModelsMixin, TestCase):
             "“new-org”",
             str(context_manager.exception),
         )
+
+    def test_request_ip_skips_related_subnet_allocations(self):
+        parent = self._create_subnet(subnet="10.0.0.0/29")
+        child = self._create_subnet(subnet="10.0.0.0/30", master_subnet=parent)
+        grandchild = self._create_subnet(subnet="10.0.0.1/32", master_subnet=child)
+        self._create_ipaddress(subnet=grandchild, ip_address="10.0.0.1")
+
+        with self.subTest("parent skips descendant allocation"):
+            self.assertEqual(parent.get_next_available_ip(), "10.0.0.2")
+            self.assertEqual(parent.request_ip().ip_address, "10.0.0.2")
+
+        with self.subTest("child exhausted by ancestor and descendant allocations"):
+            parent = self._create_subnet(subnet="10.0.1.0/29")
+            child = self._create_subnet(subnet="10.0.1.0/30", master_subnet=parent)
+            grandchild = self._create_subnet(subnet="10.0.1.1/32", master_subnet=child)
+            self._create_ipaddress(subnet=grandchild, ip_address="10.0.1.1")
+            self._create_ipaddress(subnet=parent, ip_address="10.0.1.2")
+            self.assertEqual(child.get_next_available_ip(), None)
+            self.assertEqual(child.request_ip(), None)
+
+    def test_child_allocation_retains_only_addresses_in_subnet(self):
+        retained_addresses = []
+
+        def capture_set(values):
+            result = set(values)
+            retained_addresses.append(result)
+            return result
+
+        # Observe the set because the result alone cannot show retained memory.
+        with self.subTest("IPv4 ancestor allocations outside the child"):
+            parent = self._create_subnet(subnet="10.0.0.0/24")
+            child = self._create_subnet(subnet="10.0.0.0/30", master_subnet=parent)
+            self._create_ipaddress(subnet=parent, ip_address="10.0.0.1")
+            self._create_ipaddress(subnet=parent, ip_address="10.0.0.10")
+            with patch("openwisp_ipam.base.models.set", capture_set, create=True):
+                self.assertEqual(child.get_next_available_ip(), "10.0.0.2")
+            self.assertEqual(retained_addresses, [{"10.0.0.1"}])
+
+        with self.subTest("IPv6 ancestor allocations outside the child"):
+            retained_addresses.clear()
+            parent = self._create_subnet(subnet="2001:db8::/120")
+            child = self._create_subnet(subnet="2001:db8::/126", master_subnet=parent)
+            self._create_ipaddress(subnet=parent, ip_address="2001:db8::1")
+            self._create_ipaddress(subnet=parent, ip_address="2001:db8::10")
+            with patch("openwisp_ipam.base.models.set", capture_set, create=True):
+                self.assertEqual(child.get_next_available_ip(), "2001:db8::2")
+            self.assertEqual(retained_addresses, [{"2001:db8::1"}])
+
+    def test_request_ip_after_many_related_allocations(self):
+        parent = self._create_subnet(subnet="10.0.0.0/22")
+        child = self._create_subnet(subnet="10.0.0.0/23", master_subnet=parent)
+        # Bulk insertion keeps the allocation regression independent of validation.
+        IpAddress.objects.bulk_create(
+            [
+                IpAddress(subnet=parent, ip_address=str(address))
+                for address in islice(child.subnet.hosts(), 256)
+            ]
+        )
+        with CaptureQueriesContext(connection) as queries:
+            self.assertEqual(child.get_next_available_ip(), "10.0.1.1")
+        ip_table = connection.ops.quote_name(IpAddress._meta.db_table)
+        allocation_queries = [
+            query for query in queries if f"FROM {ip_table}" in query["sql"]
+        ]
+        self.assertEqual(len(allocation_queries), 1)
+        self.assertEqual(child.request_ip().ip_address, "10.0.1.1")
