@@ -1119,3 +1119,73 @@ class TestAdmin(TestDisabledOrgAdminMixin, CreateModelsMixin, PostDataMixin, Tes
         self.assertEqual(response.status_code, 302)
         subnet = Subnet.objects.get(pk=subnet_pk)
         self.assertEqual(subnet.organization_id, managed_org.pk)
+
+    def test_operator_cannot_recover_deleted_subnet(self):
+        managed_org = self._create_org(name="managed-org", slug="managed-org")
+        with reversion.create_revision():
+            subnet = self._create_subnet(
+                subnet="10.100.0.0/24", organization=managed_org
+            )
+        version = Version.objects.get_for_object(subnet).first()
+        subnet_pk = subnet.pk
+        subnet.delete()
+        self.client.force_login(self._create_operator(organizations=[managed_org]))
+
+        response = self.client.post(
+            reverse(f"admin:{self.app_label}_subnet_recover", args=[version.pk]),
+            {
+                "name": "test subnet",
+                "subnet": "10.100.0.0/24",
+                "organization": str(managed_org.pk),
+                "description": "",
+                "_save": "Save",
+            },
+        )
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(Subnet.objects.filter(pk=subnet_pk).count(), 0)
+
+    def test_revision_cannot_restore_ip_to_deleted_subnet(self):
+        old_subnet = self._create_subnet(subnet="10.101.0.0/24")
+        active_subnet = self._create_subnet(subnet="10.102.0.0/24")
+        with reversion.create_revision():
+            ip_address = self._create_ipaddress(
+                ip_address="10.101.0.5", subnet=old_subnet
+            )
+        version = Version.objects.get_for_object(ip_address).first()
+        ip_address.subnet = active_subnet
+        ip_address.ip_address = "10.102.0.5"
+        ip_address.save()
+        old_subnet_pk = old_subnet.pk
+        old_subnet.delete()
+
+        response = self.client.post(
+            reverse(
+                f"admin:{self.app_label}_ipaddress_revision",
+                args=[ip_address.pk, version.pk],
+            ),
+            {
+                "ip_address": "10.101.0.5",
+                "subnet": str(old_subnet_pk),
+                "description": "",
+                "_save": "Save",
+            },
+        )
+        self.assertEqual(response.status_code, 403)
+        ip_address.refresh_from_db()
+        self.assertEqual(ip_address.subnet_id, active_subnet.pk)
+
+    def test_revision_post_cannot_restore_deleted_subnet(self):
+        with reversion.create_revision():
+            subnet = self._create_subnet(subnet="10.103.0.0/24")
+        version = Version.objects.get_for_object(subnet).first()
+        subnet_pk = subnet.pk
+        subnet.delete()
+
+        response = self.client.post(
+            reverse(
+                f"admin:{self.app_label}_subnet_revision", args=[subnet_pk, version.pk]
+            ),
+            {"_save": "Save"},
+        )
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(Subnet.objects.filter(pk=subnet_pk).count(), 0)
