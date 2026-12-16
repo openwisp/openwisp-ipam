@@ -1,6 +1,7 @@
 import json
 from unittest.mock import patch
 
+import reversion
 from django.contrib import admin as django_admin
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group, Permission
@@ -10,6 +11,7 @@ from django.urls import reverse
 from django.utils.safestring import mark_safe
 from openwisp_users.tests.utils import TestDisabledOrgAdminMixin
 from reversion.admin import VersionAdmin
+from reversion.models import Version
 from swapper import load_model
 
 from . import CreateModelsMixin, PostDataMixin
@@ -666,3 +668,248 @@ class TestAdmin(TestDisabledOrgAdminMixin, CreateModelsMixin, PostDataMixin, Tes
                 response = self.client.post(url)
             self.assertEqual(response.status_code, 403)
             restore.assert_not_called()
+
+    def test_ipaddress_admin_shared_subnet_rejected_for_non_superuser(self):
+        managed_org = self._create_org(name="managed-org", slug="managed-org")
+        shared_subnet = self._create_subnet(subnet="10.80.0.0/24", organization=None)
+        managed_subnet = self._create_subnet(
+            subnet="10.81.0.0/24", organization=managed_org
+        )
+        ip_address = self._create_ipaddress(
+            ip_address="10.81.0.5", subnet=managed_subnet
+        )
+        manager = self._create_administrator(
+            organizations=[managed_org],
+            username="org-manager",
+            email="org-manager@example.com",
+        )
+        self.client.force_login(manager)
+
+        with self.subTest("manager cannot add an IP address to a shared subnet"):
+            response = self.client.post(
+                reverse(f"admin:{self.app_label}_ipaddress_add"),
+                {
+                    "ip_address": "10.80.0.5",
+                    "subnet": str(shared_subnet.pk),
+                    "description": "",
+                },
+                follow=True,
+            )
+            self.assertEqual(response.status_code, 200)
+            self.assertFormError(
+                response.context["adminform"].form,
+                "subnet",
+                "Select a valid choice. That choice is not one of "
+                "the available choices.",
+            )
+            self.assertEqual(IpAddress.objects.filter(subnet=shared_subnet).count(), 0)
+
+        with self.subTest("manager cannot move an IP address to a shared subnet"):
+            response = self.client.post(
+                reverse(
+                    f"admin:{self.app_label}_ipaddress_change", args=[ip_address.pk]
+                ),
+                {
+                    "ip_address": "10.80.0.6",
+                    "subnet": str(shared_subnet.pk),
+                    "description": "moved",
+                },
+                follow=True,
+            )
+            self.assertEqual(response.status_code, 200)
+            self.assertFormError(
+                response.context["adminform"].form,
+                "subnet",
+                "Select a valid choice. That choice is not one of "
+                "the available choices.",
+            )
+            ip_address.refresh_from_db()
+            self.assertEqual(ip_address.subnet_id, managed_subnet.pk)
+            self.assertEqual(ip_address.description, "")
+            self.assertEqual(str(ip_address.ip_address), "10.81.0.5")
+
+        with self.subTest("manager can add an IP address to a managed subnet"):
+            response = self.client.post(
+                reverse(f"admin:{self.app_label}_ipaddress_add"),
+                {
+                    "ip_address": "10.81.0.6",
+                    "subnet": str(managed_subnet.pk),
+                    "description": "",
+                },
+            )
+            self.assertEqual(response.status_code, 302)
+            self.assertEqual(
+                IpAddress.objects.filter(
+                    subnet=managed_subnet, ip_address="10.81.0.6"
+                ).count(),
+                1,
+            )
+
+        with self.subTest("superuser can add an IP address to a shared subnet"):
+            self.client.force_login(User.objects.get(username="admin"))
+            response = self.client.post(
+                reverse(f"admin:{self.app_label}_ipaddress_add"),
+                {
+                    "ip_address": "10.80.0.7",
+                    "subnet": str(shared_subnet.pk),
+                    "description": "",
+                },
+            )
+            self.assertEqual(response.status_code, 302)
+            self.assertEqual(
+                IpAddress.objects.filter(
+                    subnet=shared_subnet, ip_address="10.80.0.7"
+                ).count(),
+                1,
+            )
+
+    def test_subnet_change_view_shared_subnet_ipaddress_add_permission(self):
+        shared_subnet = self._create_subnet(subnet="10.84.0.0/24", organization=None)
+        url = reverse(f"admin:{self.app_label}_subnet_change", args=[shared_subnet.pk])
+        response = self.client.get(url)
+        self.assertContains(response, "hasIpaddressAddPermission = true;")
+        managed_org = self._create_org(name="managed-org", slug="managed-org")
+        manager = self._create_administrator(organizations=[managed_org])
+        self.client.force_login(manager)
+        model_admin = django_admin.site._registry[Subnet]
+        # Shared subnets are normally hidden in admin; exercise the flag if an
+        # extension grants managers access to the shared subnet change view.
+        with patch.object(
+            model_admin, "get_queryset", return_value=Subnet.objects.all()
+        ):
+            response = self.client.get(url)
+        self.assertContains(response, "hasIpaddressAddPermission = false;")
+
+    def test_subnet_admin_export_and_import_buttons_for_disabled_org(self):
+        disabled_subnet = self._create_disabled_org_subnet(subnet="10.82.0.0/24")
+        url = reverse(
+            f"admin:{self.app_label}_subnet_change", args=[disabled_subnet.pk]
+        )
+        response = self.client.get(url)
+        self.assertContains(
+            response,
+            reverse("admin:ipam_export_subnet", args=[disabled_subnet.pk]),
+        )
+        self.assertNotContains(response, "Import Addresses into Subnet")
+
+        active_subnet = self._create_subnet(subnet="10.83.0.0/24")
+        url = reverse(f"admin:{self.app_label}_subnet_change", args=[active_subnet.pk])
+        response = self.client.get(url)
+        self.assertContains(
+            response, reverse("admin:ipam_export_subnet", args=[active_subnet.pk])
+        )
+        self.assertContains(response, "Import Addresses into Subnet")
+
+    def test_revision_post_cannot_move_subnet_between_active_and_disabled_orgs(self):
+        with self.subTest("current organization is disabled"):
+            active_org = self._create_org(name="active-org", slug="active-org")
+            disabled_org = self._create_org(name="disabled-org", slug="disabled-org")
+            with reversion.create_revision():
+                subnet = self._create_subnet(
+                    subnet="10.85.0.0/24", organization=active_org
+                )
+            version = Version.objects.get_for_object(subnet).first()
+            subnet.organization = disabled_org
+            subnet.save()
+            disabled_org.is_active = False
+            disabled_org.save(update_fields=["is_active"])
+            response = self.client.post(
+                reverse(
+                    f"admin:{self.app_label}_subnet_revision",
+                    args=[subnet.pk, version.pk],
+                ),
+                {
+                    "name": subnet.name,
+                    "subnet": "10.85.0.0/24",
+                    "organization": str(active_org.pk),
+                    "master_subnet": "",
+                    "description": "",
+                    "_save": "Save",
+                },
+            )
+            self.assertEqual(response.status_code, 403)
+            subnet.refresh_from_db()
+            self.assertEqual(subnet.organization_id, disabled_org.pk)
+
+        with self.subTest("revision organization is disabled"):
+            disabled_org = self._create_org(
+                name="revision-disabled-org", slug="revision-disabled-org"
+            )
+            active_org = self._create_org(
+                name="revision-active-org", slug="revision-active-org"
+            )
+            with reversion.create_revision():
+                subnet = self._create_subnet(
+                    subnet="10.86.0.0/24", organization=disabled_org
+                )
+            version = Version.objects.get_for_object(subnet).first()
+            subnet.organization = active_org
+            subnet.save()
+            disabled_org.is_active = False
+            disabled_org.save(update_fields=["is_active"])
+            response = self.client.post(
+                reverse(
+                    f"admin:{self.app_label}_subnet_revision",
+                    args=[subnet.pk, version.pk],
+                ),
+                {
+                    "name": subnet.name,
+                    "subnet": "10.86.0.0/24",
+                    "organization": str(disabled_org.pk),
+                    "master_subnet": "",
+                    "description": "",
+                    "_save": "Save",
+                },
+            )
+            self.assertEqual(response.status_code, 403)
+            subnet.refresh_from_db()
+            self.assertEqual(subnet.organization_id, active_org.pk)
+
+    def test_operator_cannot_export_managed_subnet_in_admin(self):
+        managed_org = self._create_org(name="managed-org", slug="managed-org")
+        subnet = self._create_subnet(subnet="10.87.0.0/24", organization=managed_org)
+        operator = self._create_operator(organizations=[managed_org])
+        self.client.force_login(operator)
+        export_url = reverse("admin:ipam_export_subnet", args=[subnet.pk])
+
+        response = self.client.get(
+            reverse(f"admin:{self.app_label}_subnet_change", args=[subnet.pk])
+        )
+        self.assertNotContains(response, export_url)
+        response = self.client.get(export_url)
+        self.assertRedirects(response, reverse("admin:index"))
+
+    def test_revision_post_cannot_move_ip_out_of_disabled_org(self):
+        active_org = self._create_org(name="active-org", slug="active-org")
+        disabled_org = self._create_org(name="disabled-org", slug="disabled-org")
+        active_subnet = self._create_subnet(
+            subnet="10.88.0.0/24", organization=active_org
+        )
+        disabled_subnet = self._create_subnet(
+            subnet="10.88.0.0/24", organization=disabled_org
+        )
+        with reversion.create_revision():
+            ip_address = self._create_ipaddress(
+                ip_address="10.88.0.5", subnet=active_subnet
+            )
+        version = Version.objects.get_for_object(ip_address).first()
+        ip_address.subnet = disabled_subnet
+        ip_address.save()
+        disabled_org.is_active = False
+        disabled_org.save(update_fields=["is_active"])
+
+        response = self.client.post(
+            reverse(
+                f"admin:{self.app_label}_ipaddress_revision",
+                args=[ip_address.pk, version.pk],
+            ),
+            {
+                "ip_address": "10.88.0.5",
+                "subnet": str(active_subnet.pk),
+                "description": "",
+                "_save": "Save",
+            },
+        )
+        self.assertEqual(response.status_code, 403)
+        ip_address.refresh_from_db()
+        self.assertEqual(ip_address.subnet_id, disabled_subnet.pk)

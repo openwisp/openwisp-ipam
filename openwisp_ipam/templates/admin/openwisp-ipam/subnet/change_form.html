@@ -3,14 +3,14 @@
 {% load static %}
 
 {% block object-tools-items %}
-{% if has_change_permission %}
+{% if has_view_permission and has_export_permission %}
 <li>
   <a href="{% url 'admin:ipam_export_subnet' original.id %}">
     {% trans 'Export Subnet' %}
   </a>
 </li>
 {% endif %}
-{% if has_add_permission %}
+{% if has_add_permission and is_organization_active %}
 <li>
   <a href="{% url 'admin:ipam_import_subnet' %}">
     {% trans 'Import Addresses into Subnet' %}

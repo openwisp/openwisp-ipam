@@ -107,9 +107,11 @@ class SubnetAdmin(
             collection_depth += 1
 
         is_org_active = instance.organization is None or instance.organization.is_active
-        has_ipaddress_add_permission = is_org_active and self.admin_site._registry[
-            IpAddress
-        ].has_add_permission(request)
+        has_ipaddress_add_permission = (
+            is_org_active
+            and (instance.organization_id is not None or request.user.is_superuser)
+            and self.admin_site._registry[IpAddress].has_add_permission(request)
+        )
         extra_context = {
             "original": instance,
             "ipaddress_add_url": ipaddress_add_url,
@@ -117,6 +119,10 @@ class SubnetAdmin(
             "subnet_change_url": subnet_change_url,
             "subnet_tree": subnet_tree,
             "has_ipaddress_add_permission": has_ipaddress_add_permission,
+            # Export retains its model-level permission on read-only subnets.
+            "has_export_permission": request.user.has_perm(
+                f"{self.app_label}.change_subnet"
+            ),
             "is_organization_active": is_org_active,
         }
         return super().change_view(request, object_id, form_url, extra_context)
@@ -281,3 +287,13 @@ class IpAddressAdmin(
 </script>
              """)
         return response
+
+    def get_form(self, request, obj=None, **kwargs):
+        form = super().get_form(request, obj=obj, **kwargs)
+        subnet_field = form.base_fields.get("subnet")
+        if subnet_field is not None and not request.user.is_superuser:
+            # Match the API restriction even when a shared subnet ID is posted directly.
+            subnet_field.queryset = subnet_field.queryset.exclude(
+                organization__isnull=True
+            )
+        return form
