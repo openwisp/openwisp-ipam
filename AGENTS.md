@@ -46,7 +46,7 @@ If instructions conflict, repository config and CI workflows win first, official
 ## Testing and QA
 
 - When separate tests cover different cases of the same feature, share almost identical database preparation, and primarily vary in input or expected outcome, group them in one test method with `subTest`. This is especially encouraged, but not limited to, TransactionTestCase tests, where it avoids repeated expensive database setup and teardown. Keep each subtest's setup explicit and independent, and retain separate test methods when cases exercise genuinely distinct behavior. Leave one blank line before each with `self.subTest(...)` statement only when a test method contains multiple such statements. Do not add a blank line for a single `subTest` statement inside a loop.
-- Use targeted tests while iterating, then run the documented full test command before considering the change complete.
+- For behavior changes, run the documented full test command at least once on the current branch before opening a pull request. After it passes, focused tests and QA are sufficient for subsequent changes, including during pull request review. Do not rerun the full suite locally for each iteration; require it in CI for the latest pull request changes.
 - Run the full test suite with a timeout of at least 15 minutes (`timeout=900000`).
 - Use `./runtests <pythonpath>` for focused tests and `./runtests` for the full coverage suite. Keep focused labels and flags on an explicit allowlist.
 - Prefer in-process tests so coverage tools can measure changed code.
