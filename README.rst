@@ -13,10 +13,6 @@ openwisp-ipam
     :target: https://pypi.org/project/openwisp-ipam
     :alt: PyPI
 
-.. image:: https://img.shields.io/librariesio/release/github/openwisp/openwisp-ipam
-    :target: https://libraries.io/github/openwisp/openwisp-ipam#dependencies
-    :alt: Dependency monitoring
-
 .. image:: https://github.com/openwisp/openwisp-ipam/raw/docs/docs/subnet_demo.gif
     :alt: Feature Highlights
 
