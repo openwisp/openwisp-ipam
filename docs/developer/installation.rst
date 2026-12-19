@@ -78,7 +78,8 @@ Launch development server:
 
 You can access the admin interface at ``http://127.0.0.1:8000/admin/``.
 
-Run the full test suite with:
+Run the full test suite after installing the :ref:`selenium dependencies
+<selenium_dependencies>`:
 
 .. code-block:: shell
 
