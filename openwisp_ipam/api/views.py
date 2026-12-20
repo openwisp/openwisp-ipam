@@ -13,6 +13,7 @@ from openwisp_users.api.mixins import (
 )
 from openwisp_utils.api.pagination import OpenWispPagination
 from rest_framework import pagination, serializers, status
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.generics import (
     CreateAPIView,
     ListAPIView,
@@ -65,6 +66,14 @@ class IpAddressOrgMixin(FilterByParentManaged):
         if not self.request.user.is_superuser:
             qs = self.get_organization_queryset(qs)
         return get_object_or_404(qs)
+
+    def get_allocation_subnet(self):
+        subnet = get_object_or_404(self.subnet_model, pk=self.kwargs["subnet_id"])
+        # A shared parent's next IP can reveal another organization's allocations.
+        # Deny even when no private children exist, so access cannot reveal them.
+        if not self.request.user.is_superuser and subnet.organization_id is None:
+            raise PermissionDenied()
+        return subnet
 
 
 class ProtectedAPIMixin(BaseProtectedAPIMixin):
@@ -207,7 +216,7 @@ class AvailableIpView(ProtectedAPIMixin, IpAddressOrgMixin, RetrieveAPIView):
     serializer_class = serializers.Serializer
 
     def get(self, request, *args, **kwargs):
-        subnet = get_object_or_404(self.subnet_model, pk=self.kwargs["subnet_id"])
+        subnet = self.get_allocation_subnet()
         return Response(subnet.get_next_available_ip())
 
 
@@ -249,7 +258,7 @@ class RequestIPView(ProtectedAPIMixin, IpAddressOrgMixin, CreateAPIView):
 
     def post(self, request, *args, **kwargs):
         options = {"description": request.data.get("description")}
-        subnet = get_object_or_404(self.subnet_model, pk=kwargs["subnet_id"])
+        subnet = self.get_allocation_subnet()
         ip_address = subnet.request_ip(options)
         if ip_address:
             serializer = IpAddressSerializer(
