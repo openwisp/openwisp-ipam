@@ -248,7 +248,7 @@ class TestAdmin(CreateModelsMixin, PostDataMixin, TestCase):
                 {"csvfile": csvfile},
                 follow=True,
             )
-            self.assertEqual(response.status_code, 200)
+            self.assertContains(response, "Successfully imported data.")
             return Subnet.objects.get(subnet=subnet)
 
         with self.subTest("smallest parent of the same organization"):

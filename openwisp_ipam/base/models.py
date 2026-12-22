@@ -6,7 +6,7 @@ from ipaddress import ip_address, ip_network
 import openpyxl
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_slug
-from django.db import connections, models
+from django.db import connections, models, transaction
 from django.db.models import Q
 from django.utils.translation import gettext_lazy as _
 from openwisp_users.mixins import ShareableOrgMixin
@@ -472,7 +472,7 @@ class AbstractSubnet(ShareableOrgMixin, TimeStampedEditableModel):
                 )
                 try:
                     instance.full_clean()
-                except ValueError as e:
+                except (ValidationError, ValueError) as e:
                     raise CsvImportException(str(e))
                 ipaddress_list.append(instance)
         for ip in ipaddress_list:
@@ -487,6 +487,7 @@ class AbstractSubnet(ShareableOrgMixin, TimeStampedEditableModel):
             reader = csv.reader(StringIO(file.read().decode("utf-8")), delimiter=",")
         return reader
 
+    @transaction.atomic
     def import_csv(self, file):
         reader = self._get_csv_reader(file)
         subnet = self._read_subnet_data(reader)
