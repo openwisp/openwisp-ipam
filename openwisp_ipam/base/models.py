@@ -6,7 +6,7 @@ from ipaddress import ip_address, ip_network
 import openpyxl
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_slug
-from django.db import connections, models
+from django.db import connections, models, transaction
 from django.db.models import Q
 from django.utils.translation import gettext_lazy as _
 from openwisp_users.mixins import ShareableOrgMixin
@@ -415,7 +415,7 @@ class AbstractSubnet(ShareableOrgMixin, TimeStampedEditableModel):
             return value[0].strip()
         return None
 
-    def _read_subnet_data(self, reader):
+    def _read_subnet_data(self, reader, allow_shared_master=True):
         subnet_model = load_model("openwisp_ipam", "Subnet")
         subnet_name = self._read_row(reader)
         subnet_value = self._read_row(reader)
@@ -430,13 +430,35 @@ class AbstractSubnet(ShareableOrgMixin, TimeStampedEditableModel):
         except subnet_model.DoesNotExist:
             try:
                 subnet = subnet_model(
-                    name=subnet_name, subnet=subnet_value, organization=subnet_org
+                    name=subnet_name,
+                    subnet=subnet_value,
+                    organization=subnet_org,
+                    master_subnet=self._get_master_subnet(
+                        subnet_value, subnet_org, allow_shared_master
+                    ),
                 )
                 subnet.full_clean()
                 subnet.save()
-            except ValidationError as e:
+            except (ValidationError, ValueError) as e:
                 raise CsvImportException(str(e))
         return subnet
+
+    def _get_master_subnet(self, subnet, organization, allow_shared=True):
+        """Return the smallest existing subnet that contains ``subnet``."""
+        network = ip_network(subnet, strict=False)
+        candidates = load_model("openwisp_ipam", "Subnet").objects.filter(
+            Q(organization=organization) | Q(organization__isnull=True)
+        )
+        if not allow_shared:
+            candidates = candidates.exclude(organization__isnull=True)
+        parents = (
+            candidate
+            for candidate in candidates.only("subnet", "organization").iterator()
+            if ip_network(candidate.subnet).version == network.version
+            and ip_network(candidate.subnet) != network
+            and network.subnet_of(ip_network(candidate.subnet))
+        )
+        return max(parents, key=lambda s: ip_network(s.subnet).prefixlen, default=None)
 
     def _read_ipaddress_data(self, reader, subnet):
         ipaddress_model = load_model("openwisp_ipam", "IpAddress")
@@ -454,7 +476,7 @@ class AbstractSubnet(ShareableOrgMixin, TimeStampedEditableModel):
                 )
                 try:
                     instance.full_clean()
-                except ValueError as e:
+                except (ValidationError, ValueError) as e:
                     raise CsvImportException(str(e))
                 ipaddress_list.append(instance)
         for ip in ipaddress_list:
@@ -469,9 +491,10 @@ class AbstractSubnet(ShareableOrgMixin, TimeStampedEditableModel):
             reader = csv.reader(StringIO(file.read().decode("utf-8")), delimiter=",")
         return reader
 
-    def import_csv(self, file):
+    @transaction.atomic
+    def import_csv(self, file, allow_shared_master=True):
         reader = self._get_csv_reader(file)
-        subnet = self._read_subnet_data(reader)
+        subnet = self._read_subnet_data(reader, allow_shared_master)
         next(reader)
         next(reader)
         self._read_ipaddress_data(reader, subnet)
