@@ -40,7 +40,9 @@ importing data for ip addresses, the system checks if the subnet specified
 in the import file exists or not. If the subnet does not exists it will be
 created while importing data. If the new subnet is contained in an
 existing subnet of the same organization (or in a shared subnet), the
-smallest one containing it is set as its master subnet.
+smallest one containing it is set as its master subnet. When importing via
+the admin interface or the REST API, only superusers can import a subnet
+into a shared subnet.
 
 From Management Command
 ~~~~~~~~~~~~~~~~~~~~~~~
