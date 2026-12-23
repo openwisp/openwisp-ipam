@@ -40,7 +40,9 @@ class NetworkField(models.Field):
         super().__init__(*args, **kwargs)
 
     def db_type(self, connection):
-        return "cidr"
+        if connection.vendor == "postgresql":
+            return "cidr"
+        return f"varchar({self.max_length})"
 
     def from_db_value(self, value, expression, connection):
         return self.to_python(value)

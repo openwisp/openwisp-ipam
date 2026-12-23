@@ -2,6 +2,7 @@ import csv
 from io import StringIO
 from ipaddress import IPv4Network, IPv6Network, ip_network
 from itertools import islice
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.core.exceptions import ValidationError
@@ -444,6 +445,18 @@ class TestModels(CreateModelsMixin, TestCase):
             self.assertTrue(e.message_dict["subnet"] == error_message)
         else:
             self.fail("ValidationError not raised")
+
+    def test_network_field_db_type(self):
+        field = Subnet._meta.get_field("subnet")
+        for vendor, expected in (
+            ("postgresql", "cidr"),
+            ("mysql", "varchar(43)"),
+            ("sqlite", "varchar(43)"),
+        ):
+            with self.subTest(vendor=vendor):
+                self.assertEqual(
+                    field.db_type(SimpleNamespace(vendor=vendor)), expected
+                )
 
     def test_overlapping_subnet(self):
         with self.subTest("10.0.0.0/24 overlaps with 10.0.0.0/16"):
