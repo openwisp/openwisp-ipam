@@ -12,6 +12,8 @@ from . import CreateModelsMixin
 @tag("selenium_tests")
 class TestSubnet(SeleniumTestMixin, CreateModelsMixin, StaticLiveServerTestCase):
     app_label = "openwisp_ipam"
+    # Restore the Operator group and its migration-defined permissions between tests.
+    serialized_rollback = True
 
     def setUp(self):
         self._create_admin(username=self.admin_username, password=self.admin_password)
@@ -108,6 +110,28 @@ class TestSubnet(SeleniumTestMixin, CreateModelsMixin, StaticLiveServerTestCase)
         self.assertEqual(used.tag_name, "a")
         self.assertIn(str(ipaddress.id), used.get_attribute("href"))
         self.assertEqual(reserved.value_of_css_property("color"), "rgb(255, 255, 255)")
+        self.assert_no_browser_errors()
+
+    def test_single_address_subnet_visual_display(self):
+        master = self._create_subnet(subnet="10.0.0.0/16")
+        subnet = self._create_subnet(subnet="10.0.0.2/32", master_subnet=master)
+        self._create_ipaddress(ip_address="10.0.0.2", subnet=subnet)
+        operator = self._create_operator(
+            organizations=[subnet.organization], password=self.admin_password
+        )
+        self.login(username=operator.username)
+        self.open(reverse(f"admin:{self.app_label}_subnet_change", args=[subnet.id]))
+        tiles = self.find_elements(By.CSS_SELECTOR, "#subnet-visual .page > *")
+        self.assertEqual(len(tiles), 1)
+        self.assertEqual(tiles[0].text, "10.0.0.2")
+        self.assertIn("used", tiles[0].get_attribute("class").split())
+        self.assertTrue(
+            self.web_driver.execute_script(
+                "return performance.getEntriesByName(arguments[0]).length > 0;",
+                self.live_server_url + reverse("ipam:hosts", args=[subnet.id]),
+            ),
+            "The subnet display did not request the child subnet's hosts.",
+        )
         self.assert_no_browser_errors()
 
     def test_ipv6_subnet_visual_display(self):
