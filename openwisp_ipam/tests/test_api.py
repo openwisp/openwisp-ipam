@@ -311,6 +311,29 @@ class TestApi(
         )
         self.assertEqual(response.status_code, 400)
 
+    def test_import_nested_subnet_conflicting_ip(self):
+        parent = self._create_subnet(subnet="10.0.0.0/24")
+        self._create_ipaddress(ip_address="10.0.0.5", subnet=parent)
+        csv_data = b"""Child
+        10.0.0.0/25
+        test-org
+
+        ip address,description
+        10.0.0.4,valid
+        10.0.0.5,conflicting"""
+        for url in ("ipam:import-subnet", "admin:ipam_import_subnet"):
+            with self.subTest(url=url):
+                response = self.client.post(
+                    reverse(url), {"csvfile": SimpleUploadedFile("data.csv", csv_data)}
+                )
+                self.assertContains(
+                    response,
+                    "IP address already used.",
+                    status_code=400 if url.startswith("ipam:") else 200,
+                )
+                self.assertEqual(Subnet.objects.get(), parent)
+                self.assertEqual(IpAddress.objects.count(), 1)
+
     def test_hosts_list_api(self):
         subnet = self._create_subnet(subnet="10.0.0.0/16")
         self._create_ipaddress(ip_address="10.0.0.1", subnet=subnet)

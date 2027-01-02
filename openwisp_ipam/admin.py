@@ -152,7 +152,9 @@ class SubnetAdmin(
                     messages.error(request, _("File type not supported."))
                     return render(request, form_template, context)
                 try:
-                    Subnet().import_csv(file)
+                    Subnet().import_csv(
+                        file, allow_shared_master=request.user.is_superuser
+                    )
                 except CsvImportException as e:
                     messages.error(request, str(e))
                     return render(request, form_template, context)

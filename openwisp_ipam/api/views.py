@@ -279,7 +279,9 @@ class ImportSubnetView(ProtectedAPIMixin, CreateAPIView, AuthorizeCSVOrgManaged)
         if not file.name.endswith((".csv", ".xls", ".xlsx")):
             return Response({"error": _("File type not supported.")}, status=400)
         try:
-            self.subnet_model().import_csv(file)
+            self.subnet_model().import_csv(
+                file, allow_shared_master=request.user.is_superuser
+            )
         except CsvImportException as e:
             return Response({"error": _(str(e))}, status=400)
         return Response({"detail": _("Data imported successfully.")})

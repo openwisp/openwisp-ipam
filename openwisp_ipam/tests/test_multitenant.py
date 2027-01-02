@@ -423,6 +423,53 @@ class TestMultitenantApi(
             )
             self.assertEqual(response.status_code, 403)
 
+    def test_import_subnet_shared_parent(self):
+        org_a = self._get_org(org_name="org_a")
+        shared = self._create_subnet(subnet="10.0.0.0/8", organization=None)
+
+        def import_subnet(url):
+            csv_data = b"""Child
+            10.5.0.0/24
+            org_a
+
+            ip address,description"""
+            return self.client.post(
+                reverse(url), {"csvfile": SimpleUploadedFile("data.csv", csv_data)}
+            )
+
+        self._login(username="administrator", password="tester")
+
+        with self.subTest("API does not allow org manager to select shared parent"):
+            response = self.client.post(
+                reverse("ipam:subnet_list_create"),
+                data={
+                    "name": "Child",
+                    "subnet": "10.5.0.0/24",
+                    "organization": str(org_a.pk),
+                    "master_subnet": str(shared.pk),
+                },
+                content_type="application/json",
+            )
+            self.assertEqual(response.status_code, 400)
+            self.assertIn("master_subnet", response.data)
+
+        for url in ("ipam:import-subnet", "admin:ipam_import_subnet"):
+            with self.subTest("Import rejected for org manager", url=url):
+                response = import_subnet(url)
+                self.assertContains(
+                    response,
+                    "Subnet overlaps with 10.0.0.0/8.",
+                    status_code=400 if url.startswith("ipam:") else 200,
+                )
+                self.assertEqual(Subnet.objects.get(), shared)
+
+        with self.subTest("Import successful for superuser"):
+            self._login(username="superuser", password="tester")
+            self.assertEqual(import_subnet("ipam:import-subnet").status_code, 200)
+            self.assertEqual(
+                Subnet.objects.get(subnet="10.5.0.0/24").master_subnet, shared
+            )
+
     def test_import_subnet_new_org(self):
         csv_data = """Monachers - Matera,
         10.27.1.0/24,
